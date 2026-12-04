@@ -6,7 +6,7 @@ class EnemySplitBullet : public ObjectBase
 {
 public:
 	EnemySplitBullet(BaseScene* scene) : ObjectBase(scene) {}
-	~EnemySplitBullet() override = default;
+	~EnemySplitBullet() override;
 
 	// ObjectBase の pure virtual を満たす
 	void Initialize() override {}
@@ -86,7 +86,8 @@ private:
 	//==========================
 	// Particle
 	//==========================
-	std::unique_ptr<ParticleManager> particleSystem_;
+	// 弾に追従する System（手動寿命。弾が消えるときに手放す）。初回の Update で作る
+	jparticle::EffectHandle particleHandle_;
 	Transform particleTransform_{};
 
 	float emitTimer_ = 0.0f;

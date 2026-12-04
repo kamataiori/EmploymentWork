@@ -1,5 +1,6 @@
 #include "EnemySplitBullet.h"
 #include "engine/TimeManager.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 #include <cmath>
 
 static Vector3 NormalizeSafe(const Vector3& v)
@@ -45,24 +46,9 @@ void EnemySplitBullet::InitializeBurst(
 	phaseTimer_ = 0.0f;
 
 	//==========================
-	// Particle 初期化
+	// Particle 初期化（実体は初回の Update でシーンの GameParticles に作る）
 	//==========================
-	particleSystem_ = std::make_unique<ParticleManager>();
-	particleSystem_->Initialize(VertexDataType::Plane);
-
-	particleSystem_->LoadAllPresets();
-	particleSystem_->LoadAllSystems();
-
-	if (camera_) {
-		particleSystem_->SetCamera(camera_);
-	}
-
 	particleTransform_ = transform;
-
-	// 初回Emit：エミッターを作成
-	particleTransform_.translate = transform.translate;
-	particleSystem_->EmitSystemByName(particleSystemName_, particleTransform_);
-
 	emitTimer_ = 0.0f;
 }
 
@@ -162,11 +148,14 @@ void EnemySplitBullet::Update()
 	//==========================
 	// Particle 更新
 	//==========================
-	if (particleSystem_)
+	if (particles_)
 	{
 		particleTransform_ = transform;
-		particleSystem_->EmitSystemByName(particleSystemName_, particleTransform_);
-		particleSystem_->Update();
+		// 旧 EmitSystemByName と同じく、1つの System を作って弾に追従させ続ける
+		if (!particles_->IsAlive(particleHandle_)) {
+			particleHandle_ = particles_->PlaySystem(particleSystemName_, particleTransform_, jparticle::Lifetime::Manual);
+		}
+		particles_->SetTransform(particleHandle_, particleTransform_);
 	}
 
 #ifdef USE_IMGUI
@@ -183,17 +172,8 @@ void EnemySplitBullet::Update()
 
 	ImGui::Separator();
 	ImGui::Text("SystemName: %s", particleSystemName_.c_str());
-	ImGui::Text("particleSystem_: %s", particleSystem_ ? "exists" : "NULL");
 	ImGui::Text("isDead: %s", isDead_ ? "true" : "false");
-
-	ParticleSystem* sys = particleSystem_->FindSystem(particleSystemName_);
-	if (sys) {
-		ImGui::Text("System found: YES");
-		ImGui::Text("Emitter count: %d", (int)sys->GetEmitters().size());
-	}
-	else {
-		ImGui::Text("System found: NO");
-	}
+	ImGui::Text("System alive: %s", (particles_ && particles_->IsAlive(particleHandle_)) ? "YES" : "NO");
 
 	ImGui::End();*/
 #endif // USE_IMGUI
@@ -204,11 +184,17 @@ void EnemySplitBullet::Draw()
 	multiCollider_->Draw();
 }
 
+EnemySplitBullet::~EnemySplitBullet()
+{
+	// 弾が消えたら追従していた System を手放す（残った粒子は消えるまで描かれる）
+	if (particles_) {
+		particles_->Release(particleHandle_);
+	}
+}
+
 void EnemySplitBullet::ParticleDraw()
 {
-	if (particleSystem_) {
-		particleSystem_->Draw();
-	}
+	// パーティクルはシーンが GameParticles::Draw でまとめて描く
 }
 
 void EnemySplitBullet::OnCollision(const CollisionInfo& info)
@@ -227,7 +213,4 @@ void EnemySplitBullet::OnCollision(const CollisionInfo& info)
 void EnemySplitBullet::SetCamera(Camera* camera)
 {
 	ObjectBase::SetCamera(camera);
-	if (particleSystem_) {
-		particleSystem_->SetCamera(camera);
-	}
 }

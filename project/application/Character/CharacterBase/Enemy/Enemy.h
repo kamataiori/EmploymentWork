@@ -90,6 +90,9 @@ public:
 	/// </summary>
 	void SetCamera(Camera* camera) override;
 
+	// パーティクル窓口をセット（自分＋既存の弾・配下へ配る。以後に生成する弾・配下にも渡す）
+	void SetParticles(jparticle::juego::GameParticles* particles) override;
+
 	/// <summary>
 	/// イントロ演出専用：AI/弾を動かさずに見た目だけ更新する
 	/// </summary>
@@ -274,7 +277,8 @@ private:
 	// 死亡エフェクト用パーティクル
 	Transform deathParticleTransform_{}; // Emit位置用
 
-	std::unique_ptr<ParticleManager> deathSystem_ = std::make_unique<ParticleManager>();
+	// 被弾・撃破の "ADE" System。旧 EmitSystemByName と同じく、再生中は重ねて出さない
+	jparticle::EffectHandle adeHandle_;
 
 	// ステートマネージャ（BT が選んだ攻撃の実行を管理）
 	std::unique_ptr<EnemyStateManager> stateManager_;

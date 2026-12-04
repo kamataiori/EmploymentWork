@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,19 @@ public:
 	const AssetPaths& GetPaths() const { return paths_; }
 	void SetLogHandler(LogHandler handler) { logHandler_ = std::move(handler); }
 	void Log(const std::string& message) const;
+
+	// ----- ホットリロード -----
+	struct ReloadReport {
+		std::vector<std::string> emitters; // 読み直した（または新しく増えた）エミッタ名
+		std::vector<std::string> systems;  // 同じく System 名
+		size_t failed = 0;                 // 読めなかったファイル数（前の内容のまま使い続ける）
+		bool Empty() const { return emitters.empty() && systems.empty() && failed == 0; }
+	};
+	// 前回読んだ時から更新された / 新しく増えた JSON だけ読み直す。
+	// 既存のアセットは同じオブジェクトの中身を書き換えるので、再生中のインスタンスにも即反映される。
+	// 読めなかったファイル（書き込み途中など）は前の内容のまま残し、ファイルが更新されたら再挑戦する。
+	// ファイルが消えてもメモリ上のアセットは残す（再生中のものを壊さないため）。
+	ReloadReport ReloadModified();
 
 	// ----- 読込（ディレクトリ一括） -----
 	// 読み込めた件数を返す。既存の同名アセットは上書きされる
@@ -79,8 +93,19 @@ public:
 	std::filesystem::path SystemPath(const std::string& name) const;
 
 private:
+	// 1ファイル読込。成功したら読み込んだアセット名を返す（JSON に名前が無ければ fallbackName）
+	std::optional<std::string> LoadEmitterFile(const std::filesystem::path& path, const std::string& fallbackName);
+	std::optional<std::string> LoadSystemFile(const std::filesystem::path& path, const std::string& fallbackName);
+	// ファイルの更新時刻を「読んだ版」として記録する
+	void RecordStamp(const std::filesystem::path& path) const;
+
 	AssetPaths paths_;
 	LogHandler logHandler_;
+
+	// ホットリロード用：ファイル → 最後に読んだ（または書いた）時点の更新時刻
+	mutable std::map<std::string, std::filesystem::file_time_type> fileStamps_;
+	// 読み込みに失敗した版（同じ版を何度も読み直してログを溢れさせないため）
+	std::map<std::string, std::filesystem::file_time_type> failedStamps_;
 
 	// 名前順で列挙できるよう std::map を使う
 	std::map<std::string, std::shared_ptr<EmitterAsset>> emitters_;

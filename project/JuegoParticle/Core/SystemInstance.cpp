@@ -64,6 +64,22 @@ void SystemInstance::Reset()
 	playing_ = false;
 }
 
+void SystemInstance::SetEmitting(bool emitting)
+{
+	for (SlotState& s : slots_) {
+		// 開始・自動停止のタイムライン判定を済んだ扱いにして、以後は手動制御に任せる
+		s.played = true;
+		s.stopped = true;
+		if (emitting) {
+			// Play は発生タイマーを戻すので、止まっているときだけ呼ぶ
+			if (!s.emitter->IsPlaying()) { s.emitter->Play(); }
+		}
+		else {
+			s.emitter->Stop();
+		}
+	}
+}
+
 bool SystemInstance::IsAlive() const
 {
 	// 長さ付きで再生中なら、終了（またはループ）時刻まで生きている

@@ -5,6 +5,7 @@
 #include "GlobalVariables.h"
 #include <PostEffectManager.h>
 #include "engine/Scene/ChangeEffect/SceneTransitionTypes.h"
+#include "engine/TimeManager.h"
 
 #ifdef USE_IMGUI
 #include "externals/imgui/imnodes.h"

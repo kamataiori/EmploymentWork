@@ -63,7 +63,7 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)engine\2d;$(ProjectDir)engine\3d;$(ProjectDir)engine\check;$(ProjectDir)engine\math;$(ProjectDir)vector;$(ProjectDir)matrix;$(ProjectDir)engine\directx;$(ProjectDir)engine\FrameWork\input;$(ProjectDir)\engine\logger;$(ProjectDir)engine\string;$(ProjectDir)engine\FrameWork\WinApp;$(ProjectDir)engine\FrameWork\Cursor;$(ProjectDir)engine\FrameWork\MyGame;$(ProjectDir)engine\FrameWork;$(ProjectDir)engine\Scene;$(ProjectDir)engine\Scene\SceneManager;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory;$(ProjectDir)engine\Scene\SceneManager\BaseScene;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory\SceneFactory;$(ProjectDir)engine\SRVManager;$(ProjectDir)externals\assimp\include;$(ProjectDir)application\Scene\TitleScene;$(ProjectDir)application\Scene\GameScene;$(ProjectDir)application\Character\CharacterBase;$(ProjectDir)application\Character\CharacterBase\Player;$(ProjectDir)application\Camera\FollowCamera;$(ProjectDir)engine\Effects\Particle;$(ProjectDir)engine\Effects\PostEffect;$(ProjectDir)engine\Effects\Particle\ParticleManager;$(ProjectDir)engine\Effects\Particle\ParticleEmitter;$(ProjectDir)engine\Framework\Audio;$(ProjectDir)application\Camera\FPSCamera;$(ProjectDir)engine\Collision;$(ProjectDir)engine\Debug;$(ProjectDir)engine\Scene\ChangeEffect;$(ProjectDir)application\Character\CharacterBase\Enemy;$(ProjectDir)application\AI\BehaviorTree\Nodes\Leaf;$(ProjectDir)application\Scene;$(ProjectDir)engine\UI;$(ProjectDir)application\Scene\EditorScene;$(ProjectDir)externals\imgui</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)engine\2d;$(ProjectDir)engine\3d;$(ProjectDir)engine\check;$(ProjectDir)engine\math;$(ProjectDir)vector;$(ProjectDir)matrix;$(ProjectDir)engine\directx;$(ProjectDir)engine\FrameWork\input;$(ProjectDir)\engine\logger;$(ProjectDir)engine\string;$(ProjectDir)engine\FrameWork\WinApp;$(ProjectDir)engine\FrameWork\Cursor;$(ProjectDir)engine\FrameWork\MyGame;$(ProjectDir)engine\FrameWork;$(ProjectDir)engine\Scene;$(ProjectDir)engine\Scene\SceneManager;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory;$(ProjectDir)engine\Scene\SceneManager\BaseScene;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory\SceneFactory;$(ProjectDir)engine\SRVManager;$(ProjectDir)externals\assimp\include;$(ProjectDir)application\Scene\TitleScene;$(ProjectDir)application\Scene\GameScene;$(ProjectDir)application\Character\CharacterBase;$(ProjectDir)application\Character\CharacterBase\Player;$(ProjectDir)application\Camera\FollowCamera;$(ProjectDir)engine\Effects\PostEffect;$(ProjectDir)engine\Framework\Audio;$(ProjectDir)application\Camera\FPSCamera;$(ProjectDir)engine\Collision;$(ProjectDir)engine\Debug;$(ProjectDir)engine\Scene\ChangeEffect;$(ProjectDir)application\Character\CharacterBase\Enemy;$(ProjectDir)application\AI\BehaviorTree\Nodes\Leaf;$(ProjectDir)application\Scene;$(ProjectDir)engine\UI;$(ProjectDir)application\Scene\EditorScene;$(ProjectDir)externals\imgui</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -85,7 +85,7 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)engine\2d;$(ProjectDir)engine\3d;$(ProjectDir)engine\check;$(ProjectDir)engine\math;$(ProjectDir)vector;$(ProjectDir)matrix;$(ProjectDir)engine\directx;$(ProjectDir)engine\FrameWork\input;$(ProjectDir)\engine\logger;$(ProjectDir)engine\string;$(ProjectDir)engine\FrameWork\WinApp;$(ProjectDir)engine\FrameWork\Cursor;$(ProjectDir)engine\FrameWork\MyGame;$(ProjectDir)engine\FrameWork;$(ProjectDir)engine\Scene;$(ProjectDir)engine\Scene\SceneManager;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory;$(ProjectDir)engine\Scene\SceneManager\BaseScene;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory\SceneFactory;$(ProjectDir)engine\SRVManager;$(ProjectDir)externals\assimp\include;$(ProjectDir)application\Scene\TitleScene;$(ProjectDir)application\Scene\GameScene;$(ProjectDir)application\Character\CharacterBase;$(ProjectDir)application\Character\CharacterBase\Player;$(ProjectDir)application\Camera\FollowCamera;$(ProjectDir)engine\Effects\Particle;$(ProjectDir)engine\Effects\PostEffect;$(ProjectDir)engine\Effects\Particle\ParticleManager;$(ProjectDir)engine\Effects\Particle\ParticleEmitter;$(ProjectDir)engine\Framework\Audio;$(ProjectDir)application\Camera\FPSCamera;$(ProjectDir)engine\Collision;$(ProjectDir)engine\Debug;$(ProjectDir)engine\Scene\ChangeEffect;$(ProjectDir)application\Character\CharacterBase\Enemy;$(ProjectDir)application\AI\BehaviorTree\Nodes\Leaf;$(ProjectDir)application\Scene;$(ProjectDir)engine\UI;$(ProjectDir)application\Scene\EditorScene;$(ProjectDir)externals\imgui</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)engine\2d;$(ProjectDir)engine\3d;$(ProjectDir)engine\check;$(ProjectDir)engine\math;$(ProjectDir)vector;$(ProjectDir)matrix;$(ProjectDir)engine\directx;$(ProjectDir)engine\FrameWork\input;$(ProjectDir)\engine\logger;$(ProjectDir)engine\string;$(ProjectDir)engine\FrameWork\WinApp;$(ProjectDir)engine\FrameWork\Cursor;$(ProjectDir)engine\FrameWork\MyGame;$(ProjectDir)engine\FrameWork;$(ProjectDir)engine\Scene;$(ProjectDir)engine\Scene\SceneManager;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory;$(ProjectDir)engine\Scene\SceneManager\BaseScene;$(ProjectDir)engine\Scene\SceneManager\AbstractSceneFactory\SceneFactory;$(ProjectDir)engine\SRVManager;$(ProjectDir)externals\assimp\include;$(ProjectDir)application\Scene\TitleScene;$(ProjectDir)application\Scene\GameScene;$(ProjectDir)application\Character\CharacterBase;$(ProjectDir)application\Character\CharacterBase\Player;$(ProjectDir)application\Camera\FollowCamera;$(ProjectDir)engine\Effects\PostEffect;$(ProjectDir)engine\Framework\Audio;$(ProjectDir)application\Camera\FPSCamera;$(ProjectDir)engine\Collision;$(ProjectDir)engine\Debug;$(ProjectDir)engine\Scene\ChangeEffect;$(ProjectDir)application\Character\CharacterBase\Enemy;$(ProjectDir)application\AI\BehaviorTree\Nodes\Leaf;$(ProjectDir)application\Scene;$(ProjectDir)engine\UI;$(ProjectDir)application\Scene\EditorScene;$(ProjectDir)externals\imgui</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -221,12 +221,12 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClCompile Include="engine\Effects\PostEffect\Canvas.cpp" />
     <ClCompile Include="engine\Effects\PostEffect\LayerCompositor.cpp" />
     <ClCompile Include="engine\Effects\PostEffect\BloomPass.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticleManager\ParticleManager.cpp" />
     <ClCompile Include="engine\Effects\PostEffect\PostEffect.cpp" />
     <ClCompile Include="engine\Scene\ParticleEditorScene.cpp" />
     <ClCompile Include="JuegoParticle\Integration\JuegoEngine\JuegoEngineParticleGfx.cpp" />
     <ClCompile Include="JuegoParticle\Integration\JuegoEngine\JuegoEngineEditorHost.cpp" />
     <ClCompile Include="JuegoParticle\Integration\JuegoEngine\ParticleEditorLauncher.cpp" />
+    <ClCompile Include="JuegoParticle\Integration\JuegoEngine\GameParticles.cpp" />
     <ClCompile Include="application\Character\CharacterBase\Player\Player.cpp" />
     <ClCompile Include="engine\3d\Skinning.cpp" />
     <ClCompile Include="engine\Collision\MultiCollider.cpp" />
@@ -240,9 +240,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClCompile Include="application\Character\CharacterBase\Player\RushSlashSkill.cpp" />
     <ClCompile Include="application\Character\CharacterBase\Player\UltimateSkill.cpp" />
     <ClCompile Include="engine\Collision\ShapeIntersect.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticleEmitterInstance.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticleModule.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticleSystem.cpp" />
     <ClCompile Include="engine\TimeManager.cpp" />
     <ClCompile Include="application\Character\CharacterBase\Enemy\AI\BehaviorTree\Leaves\NearIdleLeaf.cpp" />
     <ClCompile Include="application\AI\BehaviorTree\Core\NodeBase.cpp" />
@@ -255,8 +252,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClCompile Include="application\Character\CharacterBase\Enemy\Swarm\SwarmEnemy.cpp" />
     <ClCompile Include="application\Character\CharacterBase\Enemy\Swarm\SwarmController.cpp" />
     <ClCompile Include="application\Character\CharacterBase\Enemy\AI\BehaviorTree\Leaves\NotLastActionLeaf.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticlePresetLibrary.cpp" />
-    <ClCompile Include="engine\Effects\Particle\ParticleSystemManager.cpp" />
     <ClCompile Include="engine\UI\PauseScreen.cpp" />
     <ClCompile Include="application\Scene\EditorScene\PlayModeState.cpp" />
     <ClCompile Include="application\AI\BehaviorTree\Nodes\Leaf\PunchAttackLeaf.cpp" />
@@ -420,7 +415,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="engine\Effects\PostEffect\Canvas.h" />
     <ClInclude Include="engine\Effects\PostEffect\LayerCompositor.h" />
     <ClInclude Include="engine\Effects\PostEffect\BloomPass.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticleManager\ParticleManager.h" />
     <ClInclude Include="engine\Effects\PostEffect\PostEffect.h" />
     <ClInclude Include="engine\Scene\ParticleEditorScene.h" />
     <ClInclude Include="application\Character\CharacterBase\Player\Player.h" />
@@ -438,11 +432,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="application\Character\CharacterBase\Player\RushSlashSkill.h" />
     <ClInclude Include="application\Character\CharacterBase\Player\UltimateSkill.h" />
     <ClInclude Include="application\Character\CharacterBase\ITarget.h" />
-    <ClInclude Include="engine\Effects\Particle\Particle.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticleEmitterInstance.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticleModule.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticlePreset.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticleSystem.h" />
     <ClInclude Include="application\Character\CharacterBase\Enemy\AI\BehaviorTree\Leaves\NearIdleLeaf.h" />
     <ClInclude Include="application\AI\BehaviorTree\Core\NodeBase.h" />
     <ClInclude Include="application\AI\BehaviorTree\Core\NodeResult.h" />
@@ -453,8 +442,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="application\Character\CharacterBase\Enemy\Swarm\SwarmEnemy.h" />
     <ClInclude Include="application\Character\CharacterBase\Enemy\Swarm\SwarmController.h" />
     <ClInclude Include="application\Character\CharacterBase\Enemy\AI\BehaviorTree\Leaves\NotLastActionLeaf.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticlePresetLibrary.h" />
-    <ClInclude Include="engine\Effects\Particle\ParticleSystemManager.h" />
     <ClInclude Include="engine\UI\PauseScreen.h" />
     <ClInclude Include="application\Scene\EditorScene\PlayModeState.h" />
     <ClInclude Include="application\AI\BehaviorTree\Nodes\Leaf\PunchAttackLeaf.h" />
@@ -525,10 +512,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
   <ItemGroup>
     <None Include="..\..\..\..\Downloads\exclusion.dic" />
     <None Include=".editorconfig" />
-    <None Include="Resources\shaders\Particle.hlsli">
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
-    </None>
     <None Include="Resources\shaders\SkinningObject3d.hlsli">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
@@ -592,18 +575,6 @@ copy "$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <FxCompile Include="Resources\shaders\Grayscale.PS.hlsl">
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Pixel</ShaderType>
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
-    </FxCompile>
-    <FxCompile Include="Resources\shaders\Particle.PS.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Pixel</ShaderType>
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
-      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
-    </FxCompile>
-    <FxCompile Include="Resources\shaders\Particle.VS.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Vertex</ShaderType>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Vertex</ShaderType>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </FxCompile>

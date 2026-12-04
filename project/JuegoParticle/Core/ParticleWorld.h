@@ -1,5 +1,6 @@
 #pragma once
 #include "AssetLibrary.h"
+#include "EffectHandle.h"
 #include "SystemInstance.h"
 
 #include <cstdint>
@@ -8,13 +9,6 @@
 #include <vector>
 
 namespace jparticle {
-
-// 再生中エフェクトを指すハンドル。インスタンスが消えると Find が nullptr を返す
-struct EffectHandle {
-	uint32_t id = 0;
-	bool IsValid() const { return id != 0; }
-	bool operator==(const EffectHandle& other) const { return id == other.id; }
-};
 
 // インスタンスの寿命の扱い
 enum class Lifetime {
@@ -46,6 +40,9 @@ public:
 	const SystemInstance* Find(EffectHandle handle) const;
 	void Destroy(EffectHandle handle); // 即座に消す
 	void Clear();                      // 全部消す
+
+	// 発生を止め、残った粒子が消えたら自動で片付ける（Manual のエフェクトを手放すとき用）
+	void Release(EffectHandle handle);
 
 	// ----- 毎フレーム -----
 	void Update(float dt);

@@ -77,6 +77,7 @@
   <ItemGroup>
     <ClInclude Include="Core\AssetLibrary.h" />
     <ClInclude Include="Core\Curve.h" />
+    <ClInclude Include="Core\EffectHandle.h" />
     <ClInclude Include="Core\EmitterAsset.h" />
     <ClInclude Include="Core\EmitterInstance.h" />
     <ClInclude Include="Core\Particle.h" />

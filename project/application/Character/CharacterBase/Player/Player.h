@@ -13,8 +13,6 @@
 class IEnemyTargetProvider;
 class IPlayerInput;
 class IAimInput;
-class ParticleManager;
-class ParticleEmitterInstance;
 
 class Player : public ObjectBase
 {
@@ -233,12 +231,16 @@ private:
 	// =============================
 	// 通常状態の剣オーラ用パーティクル
 	// =============================
-	// 剣（持ち手のボーン）から立ち上るオーラを、何もしていない通常状態のときだけ出す。
-	std::unique_ptr<ParticleManager> swordAura_;
-	// swordAura_ が保持する持続エミッタへの参照（毎フレーム位置だけ追従させる）
-	ParticleEmitterInstance* auraEmitter_ = nullptr;
-	// Play/Stop は状態が切り替わった瞬間だけ呼ぶための現在再生フラグ
+	// 剣から立ち上るオーラ（E スキル発動中だけ出す）。
+	// シーンのパーティクル窓口に持続エフェクトとして1つ作り、ハンドルで持つ（初回使用時に作成）
+	jparticle::EffectHandle auraHandle_;
+	// 発生の ON/OFF は状態が切り替わった瞬間だけ切り替えるための現在フラグ
 	bool auraPlaying_ = false;
+
+	// オーラの持続エフェクトが無ければ作る（止めた状態で作る）
+	void EnsureAura(const Transform& transform);
+	// オーラの発生を切り替える（切り替わった瞬間だけ反映）
+	void SetAuraPlaying(bool playing);
 
 	// SwordAura.json のプリセット名（ファイル名と一致）
 	const std::string kSwordAuraPresetName_ = "SwordAura";

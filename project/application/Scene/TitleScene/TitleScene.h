@@ -1,7 +1,6 @@
 #pragma once
 #include "BaseScene.h"
 #include "Object3d.h"
-#include "ParticleManager.h"
 #include "DrawLine.h"
 #include "DrawTriangle.h"
 #include "Sprite.h"

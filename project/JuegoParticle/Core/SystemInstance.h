@@ -34,6 +34,11 @@ public:
 	void Reset(); // 時間を 0 に戻し、全粒子を消して停止
 	bool IsPlaying() const { return playing_; }
 
+	// タイムライン（開始時刻・自動停止）を使わず、全エミッタの発生を直接 ON/OFF する。
+	// オーラのように「状態に応じて出したり止めたりする持続エフェクト」用。
+	// 既存の粒子は消さない。一度呼ぶと、以後スロットの開始時刻による自動 Play は行わない。
+	void SetEmitting(bool emitting);
+
 	// まだ何かが起きうるか（終了時刻待ち / 未発火スロット / 発生中・粒子残り）
 	// false になったインスタンスは ParticleWorld が自動解放できる
 	bool IsAlive() const;

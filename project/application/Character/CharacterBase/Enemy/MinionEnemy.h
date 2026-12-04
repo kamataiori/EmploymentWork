@@ -3,7 +3,6 @@
 #include "ITarget.h"
 #include <CollisionTypeIdDef.h>
 #include "Sprite.h"
-#include "ParticleManager.h"
 #include <array>
 #include <memory>
 
@@ -203,7 +202,6 @@ private:
 	IDamagePopupSink* damageSink_ = nullptr;
 
 	// 撃破時の爆発パーティクル（シェイク後に1回だけ発生）
-	std::unique_ptr<ParticleManager> particles_;          // この個体専用のパーティクル
 	float explodeTimer_ = 0.0f;                           // 爆発演出の経過時間
 	static constexpr float kExplosionLifetime_ = 0.7f;    // 爆発を見せてから消えるまでの時間（秒）
 	static constexpr const char* kExplosionPreset_ = "Explosion"; // Resources/Particle/Explosion.json

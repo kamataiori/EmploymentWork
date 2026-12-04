@@ -11,6 +11,7 @@
 #include <MinionEnemy.h>
 #include "State/EnemyStateManager.h"
 #include "engine/3d/Camera/CameraEffectController.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 #include <random>
 #include <vector>
 #include <algorithm>
@@ -130,10 +131,7 @@ void Enemy::Initialize()
 
 	uiManager_->Add(UIHpBar::Create(desc));
 
-	deathSystem_ = std::make_unique<ParticleManager>();
-	deathSystem_->Initialize(VertexDataType::Plane);
-	deathSystem_->LoadAllPresets();
-	deathSystem_->LoadAllSystems();
+	// パーティクルはシーンの GameParticles に再生を頼む（SetParticles で注入される）
 	deathParticleTransform_ = transform;
 
 	stateManager_ = std::make_unique<EnemyStateManager>();
@@ -305,11 +303,7 @@ void Enemy::Update()
 	ImGui::End();*/
 #endif
 
-	// パーティクル更新（ヒット/死亡/着地エフェクト共通）
-	// 生存中も毎フレーム呼ばないとアニメーションしないため、ここで一括更新する
-	if (deathSystem_) {
-		deathSystem_->Update();
-	}
+	// パーティクルの更新はシーンが GameParticles::Update でまとめて行う
 
 	// 死亡演出
 	if (isDead_) {
@@ -331,7 +325,9 @@ void Enemy::Update()
 				explosionPos = transform.translate;
 				deathParticleTransform_.translate = explosionPos;
 				deathParticleTransform_.translate.y += 3.5f;
-				deathSystem_->EmitSystemByName("ADE", deathParticleTransform_);
+				if (particles_) {
+					particles_->PlaySystemIfIdle(adeHandle_, "ADE", deathParticleTransform_);
+				}
 				hasSpawnedExplosion_ = true;
 			}
 		}
@@ -455,10 +451,8 @@ void Enemy::ParticleDraw()
 {
 	if (!active_) return;
 
-	// 生存中・死亡時どちらでもパーティクル描画
-	if (deathSystem_) {
-		deathSystem_->Draw();
-	}
+	// パーティクルはシーンが GameParticles::Draw でまとめて描く。
+	// ここでは弾・配下の（パーティクル以外の）描画だけ呼ぶ
 	for (auto& b : splitBullets_) {
 		b->ParticleDraw();
 	}
@@ -484,11 +478,10 @@ void Enemy::ApplyDamage(int amount)
 	}
 
 	// 被弾した瞬間に火花を飛び散らせる（撃破ヒットでも出るよう、死亡判定の前に出す）
-	// EmitByPresetName は描画されないため、描画される EmitPreset 経路で出す。
-	if (deathSystem_) {
+	if (particles_) {
 		Transform spark = transform;
 		spark.translate.y += kHitSparkOffsetY_;
-		deathSystem_->EmitPreset(kHitSparkPreset_, spark);
+		particles_->PlayEmitter(kHitSparkPreset_, spark);
 	}
 
 	hp_ -= amount;
@@ -536,10 +529,10 @@ void Enemy::ApplyDamage(int amount)
 	}
 
 	// 被弾時のヒットパーティクルを発生
-	if (deathSystem_) {
+	if (particles_) {
 		Transform hitParticleTransform = transform;
 		hitParticleTransform.translate.y += 3.5f; // 胴体あたりの高さ
-		deathSystem_->EmitSystemByName("ADE", hitParticleTransform);
+		particles_->PlaySystemIfIdle(adeHandle_, "ADE", hitParticleTransform);
 	}
 }
 
@@ -589,10 +582,10 @@ void Enemy::UpdateDropIn(float dt)
 void Enemy::OnDropInLanded()
 {
     // 足元で土煙。着地の重さを見せる
-    if (deathSystem_) {
+    if (particles_) {
         Transform burst = transform;
         burst.translate.y += kDropLandEffectOffsetY_;
-        deathSystem_->EmitPreset(kDropLandPreset_, burst);
+        particles_->PlayEmitter(kDropLandPreset_, burst);
     }
 
     // 画面を揺らす
@@ -620,7 +613,17 @@ void Enemy::UpdateVisual()
 void Enemy::SetCamera(Camera* camera)
 {
 	ObjectBase::SetCamera(camera);
-	deathSystem_->SetCamera(camera);
+}
+
+void Enemy::SetParticles(jparticle::juego::GameParticles* particles)
+{
+	ObjectBase::SetParticles(particles);
+	for (auto& b : splitBullets_) {
+		b->SetParticles(particles);
+	}
+	for (auto& m : minions_) {
+		m->SetParticles(particles);
+	}
 }
 
 void Enemy::SetAnimationIfChanged(const std::string& name)
@@ -644,6 +647,7 @@ void Enemy::SpawnSplitBurstToPlayer(const Vector3& playerPos)
 	for (int i = 0; i < 4; ++i) {
 		auto b = std::make_unique<EnemySplitBullet>(GetBaseScene());
 		b->SetCamera(GetCamera());
+		b->SetParticles(particles_);
 		b->SetIndex(i);
 		b->InitializeBurst(start, playerPos, riseHeight, riseSpeed, splitRadius, shotSpeed);
 		splitBullets_.push_back(std::move(b));
@@ -669,6 +673,7 @@ void Enemy::SpawnSplitBurstAngry(const Vector3& playerPos)
 	for (int i = 0; i < bulletCount; ++i) {
 		auto b = std::make_unique<EnemySplitBullet>(GetBaseScene());
 		b->SetCamera(GetCamera());
+		b->SetParticles(particles_);
 		b->SetIndex(i % 4);  // index は 0〜3 でループ
 		b->InitializeBurst(start, playerPos, riseHeight, riseSpeed, splitRadius, shotSpeed);
 		splitBullets_.push_back(std::move(b));
@@ -703,6 +708,7 @@ void Enemy::SpawnMinion(const Vector3& spawnPos)
 	// SetCamera は必ず InitializeMinion の後に呼ぶ
 	m->InitializeMinion(spawnPos);
 	m->SetCamera(GetCamera());
+	m->SetParticles(particles_);
 	m->SetDamagePopupSink(damageSink_); // 雑魚にもダメージ表示の注入口を渡す
 	minions_.push_back(std::move(m));
 }
@@ -719,7 +725,7 @@ void Enemy::SetDamagePopupSink(IDamagePopupSink* sink)
 // 回転薙ぎ払いの着地エフェクト（衝撃波）を発生させる
 void Enemy::SpawnSpinLandEffect(const Vector3& pos)
 {
-	if (!deathSystem_) return;
+	if (!particles_) return;
 
 	// 敵と同じスケール感で衝撃波を出す（ADEエフェクトと同じ流儀）
 	Transform t = transform;
@@ -728,7 +734,8 @@ void Enemy::SpawnSpinLandEffect(const Vector3& pos)
 	t.rotate = { 0.0f, 0.0f, 0.0f };
 
 	// 回転薙ぎ払い専用の衝撃波プリセット（Resources/Particle/SpinShockwave.json）
-	deathSystem_->EmitByPresetName("SpinShockwave", t);
+	// ※旧 EmitByPresetName は描画されない経路だったため、移行で初めて表示されるようになった
+	particles_->PlayEmitter("SpinShockwave", t);
 }
 
 // 範囲攻撃判定を展開する（回転薙ぎ払い・ジャンプ急降下などから呼ばれる）

@@ -33,6 +33,12 @@ bool WriteTextFile(const fs::path& path, const std::string& text)
 	return static_cast<bool>(ofs);
 }
 
+// ファイルを識別するキー（"a/./b.json" と "a/b.json" を同じに扱う）
+std::string StampKey(const fs::path& path)
+{
+	return path.lexically_normal().generic_string();
+}
+
 // ディレクトリ内の *.json を列挙する
 std::vector<fs::path> ListJsonFiles(const fs::path& directory)
 {
@@ -100,25 +106,58 @@ void AssetLibrary::Log(const std::string& message) const
 // ===============================================
 // 読込（一括）
 // ===============================================
+std::optional<std::string> AssetLibrary::LoadEmitterFile(const fs::path& path, const std::string& fallbackName)
+{
+	std::string text;
+	if (!ReadTextFile(path, text)) {
+		Log("[jparticle] failed to open: " + path.string());
+		return std::nullopt;
+	}
+	EmitterAsset asset;
+	std::string error;
+	if (!DeserializeEmitter(text, asset, &error)) {
+		Log("[jparticle] failed to parse emitter: " + path.string() + " : " + error);
+		return std::nullopt;
+	}
+	// JSON 内に名前が無ければファイル名を使う
+	if (asset.name.empty()) { asset.name = fallbackName; }
+	Upsert(emitters_, asset);
+	return asset.name;
+}
+
+std::optional<std::string> AssetLibrary::LoadSystemFile(const fs::path& path, const std::string& fallbackName)
+{
+	std::string text;
+	if (!ReadTextFile(path, text)) {
+		Log("[jparticle] failed to open: " + path.string());
+		return std::nullopt;
+	}
+	SystemAsset asset;
+	std::string error;
+	if (!DeserializeSystem(text, asset, &error)) {
+		Log("[jparticle] failed to parse system: " + path.string() + " : " + error);
+		return std::nullopt;
+	}
+	if (asset.name.empty()) { asset.name = fallbackName; }
+	Upsert(systems_, asset);
+	return asset.name;
+}
+
+void AssetLibrary::RecordStamp(const fs::path& path) const
+{
+	std::error_code ec;
+	const fs::file_time_type stamp = fs::last_write_time(path, ec);
+	if (!ec) { fileStamps_[StampKey(path)] = stamp; }
+}
+
 size_t AssetLibrary::LoadAllEmitters()
 {
 	size_t loaded = 0;
 	for (const fs::path& path : ListJsonFiles(paths_.emitterDirectory)) {
-		std::string text;
-		if (!ReadTextFile(path, text)) {
-			Log("[jparticle] failed to open: " + path.string());
-			continue;
+		if (LoadEmitterFile(path, path.stem().string())) {
+			RecordStamp(path);
+			++loaded;
 		}
-		EmitterAsset asset;
-		std::string error;
-		if (!DeserializeEmitter(text, asset, &error)) {
-			Log("[jparticle] failed to parse emitter: " + path.string() + " : " + error);
-			continue;
-		}
-		// JSON 内に名前が無ければファイル名を使う
-		if (asset.name.empty()) { asset.name = path.stem().string(); }
-		Upsert(emitters_, asset);
-		++loaded;
 	}
 	return loaded;
 }
@@ -127,22 +166,47 @@ size_t AssetLibrary::LoadAllSystems()
 {
 	size_t loaded = 0;
 	for (const fs::path& path : ListJsonFiles(paths_.systemDirectory)) {
-		std::string text;
-		if (!ReadTextFile(path, text)) {
-			Log("[jparticle] failed to open: " + path.string());
-			continue;
+		if (LoadSystemFile(path, path.stem().string())) {
+			RecordStamp(path);
+			++loaded;
 		}
-		SystemAsset asset;
-		std::string error;
-		if (!DeserializeSystem(text, asset, &error)) {
-			Log("[jparticle] failed to parse system: " + path.string() + " : " + error);
-			continue;
-		}
-		if (asset.name.empty()) { asset.name = path.stem().string(); }
-		Upsert(systems_, asset);
-		++loaded;
 	}
 	return loaded;
+}
+
+AssetLibrary::ReloadReport AssetLibrary::ReloadModified()
+{
+	ReloadReport report;
+	auto scan = [&](const fs::path& directory, bool isEmitter) {
+		for (const fs::path& path : ListJsonFiles(directory)) {
+			std::error_code ec;
+			const fs::file_time_type stamp = fs::last_write_time(path, ec);
+			if (ec) { continue; }
+			const std::string key = StampKey(path);
+
+			auto loaded = fileStamps_.find(key);
+			if (loaded != fileStamps_.end() && loaded->second == stamp) { continue; } // 変わっていない
+			auto failed = failedStamps_.find(key);
+			if (failed != failedStamps_.end() && failed->second == stamp) { continue; } // 失敗済みの同じ版
+
+			const std::optional<std::string> name = isEmitter
+				? LoadEmitterFile(path, path.stem().string())
+				: LoadSystemFile(path, path.stem().string());
+			if (name) {
+				fileStamps_[key] = stamp;
+				failedStamps_.erase(key);
+				(isEmitter ? report.emitters : report.systems).push_back(*name);
+			}
+			else {
+				// 書き込み途中などで読めなかった。前の内容のまま使い、ファイルが更新されたら再挑戦する
+				failedStamps_[key] = stamp;
+				++report.failed;
+			}
+		}
+	};
+	scan(paths_.emitterDirectory, true);
+	scan(paths_.systemDirectory, false);
+	return report;
 }
 
 void AssetLibrary::LoadAll()
@@ -157,38 +221,16 @@ void AssetLibrary::LoadAll()
 bool AssetLibrary::LoadEmitter(const std::string& name)
 {
 	const fs::path path = EmitterPath(name);
-	std::string text;
-	if (!ReadTextFile(path, text)) {
-		Log("[jparticle] emitter file not found: " + path.string());
-		return false;
-	}
-	EmitterAsset asset;
-	std::string error;
-	if (!DeserializeEmitter(text, asset, &error)) {
-		Log("[jparticle] failed to parse emitter: " + path.string() + " : " + error);
-		return false;
-	}
-	if (asset.name.empty()) { asset.name = name; }
-	Upsert(emitters_, asset);
+	if (!LoadEmitterFile(path, name)) { return false; }
+	RecordStamp(path);
 	return true;
 }
 
 bool AssetLibrary::LoadSystem(const std::string& name)
 {
 	const fs::path path = SystemPath(name);
-	std::string text;
-	if (!ReadTextFile(path, text)) {
-		Log("[jparticle] system file not found: " + path.string());
-		return false;
-	}
-	SystemAsset asset;
-	std::string error;
-	if (!DeserializeSystem(text, asset, &error)) {
-		Log("[jparticle] failed to parse system: " + path.string() + " : " + error);
-		return false;
-	}
-	if (asset.name.empty()) { asset.name = name; }
-	Upsert(systems_, asset);
+	if (!LoadSystemFile(path, name)) { return false; }
+	RecordStamp(path);
 	return true;
 }
 
@@ -204,6 +246,7 @@ bool AssetLibrary::SaveEmitter(const std::string& name) const
 		Log("[jparticle] failed to write: " + path.string());
 		return false;
 	}
+	RecordStamp(path); // 自分で書いた版はホットリロードで読み直さない
 	return true;
 }
 
@@ -219,6 +262,7 @@ bool AssetLibrary::SaveSystem(const std::string& name) const
 		Log("[jparticle] failed to write: " + path.string());
 		return false;
 	}
+	RecordStamp(path); // 自分で書いた版はホットリロードで読み直さない
 	return true;
 }
 

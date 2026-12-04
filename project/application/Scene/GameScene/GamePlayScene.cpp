@@ -11,6 +11,9 @@
 #include <OffscreenRendering.h>
 #include <MyGame.h>
 #include "engine/TimeManager.h"
+#include "DirectXCommon.h"
+#include "SrvManager.h"
+#include "TextureManager.h"
 
 #include "Flow/States/IntroState.h"
 
@@ -142,6 +145,16 @@ void GamePlayScene::Initialize()
 	swarmController_->SetDamagePopupSink(damagePopup_.get());
 	sentinelField_->SetDamagePopupSink(damagePopup_.get());
 	centerCore_->SetDamagePopupSink(damagePopup_.get());
+
+	// ===== パーティクル =====
+	// シーンに1つだけ作り、全オブジェクトへ配る（更新・描画はシーンがまとめて行う）
+	particles_ = std::make_unique<jparticle::juego::GameParticles>(
+		*DirectXCommon::GetInstance(), *SrvManager::GetInstance(), *TextureManager::GetInstance());
+	player_->SetParticles(particles_.get());
+	enemy_->SetParticles(particles_.get());
+	swarmController_->SetParticles(particles_.get());
+	sentinelField_->SetParticles(particles_.get());
+	centerCore_->SetParticles(particles_.get());
 
 	// 全オブジェクトに followCamera をセット
 	sky->SetCamera(followCamera.get());
@@ -568,6 +581,10 @@ void GamePlayScene::Update()
 	// 今の局面（開始演出 / 戦闘 / 決着）を1回進める
 	flow_.Update(context_);
 
+	// パーティクルをまとめて進める（ポーズ中は上で return しているので止まる）。
+	// ゲーム時間で進めるので、ヒットストップ・スローもそのまま効く
+	particles_->Update(TimeManager::GetInstance()->GetDeltaTime());
+
 	// World 層の見た目（被弾の赤ヴィネット／必殺技スローのブラー）を決める。
 	// HPが減るのもスキルが進むのも flow_.Update の中なので、その後に見る
 	UpdateWorldPostEffect();
@@ -680,7 +697,9 @@ void GamePlayScene::ForeGroundDraw()
 
 void GamePlayScene::ParticleDraw()
 {
-	// パーティクル専用Canvasへ描画される
+	// パーティクル専用Canvasへ描画される。
+	// パーティクルはここでまとめて描く（カメラはシェイク等を反映した描画時点の状態）
+	particles_->Draw(*followCamera);
 	flow_.ParticleDraw(context_);
 }
 

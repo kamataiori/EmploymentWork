@@ -6,8 +6,10 @@
 #include "Input.h"
 #include <PostEffectManager.h>
 #include <CollisionTypeIdDef.h>
-#include "ParticleManager.h"
 #include "engine/TimeManager.h"
+#include "JuegoParticle/Core/EffectHandle.h"
+
+namespace jparticle::juego { class GameParticles; }
 
 class ObjectBase
 {
@@ -96,6 +98,9 @@ public:
 
 	Camera* GetCamera() const { return camera_; }
 
+	// シーンのパーティクル窓口をセット（所有はシーン。子オブジェクトを持つ派生は配り直す）
+	virtual void SetParticles(jparticle::juego::GameParticles* particles) { particles_ = particles; }
+
 	// SetColliderをセット
 	//void SetCollider(MultiCollider* collider) { multiCollider_.get() = collider; }
 
@@ -105,6 +110,9 @@ public:
 protected:
 	// カメラを共通保持
 	Camera* camera_ = nullptr;
+
+	// シーンのパーティクル窓口（非所有。未設定ならパーティクルは出さない）
+	jparticle::juego::GameParticles* particles_ = nullptr;
 
 	// キャラクターの基本Transform
 	Transform transform;

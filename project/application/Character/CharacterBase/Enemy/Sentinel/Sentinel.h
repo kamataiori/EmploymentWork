@@ -2,7 +2,6 @@
 #include "ObjectBase.h"
 #include "ITarget.h"
 #include <CollisionTypeIdDef.h>
-#include "ParticleManager.h"
 #include <memory>
 
 class IDamagePopupSink;
@@ -27,7 +26,7 @@ class Sentinel : public ObjectBase, public ITarget
 {
 public:
     Sentinel(BaseScene* scene);
-    ~Sentinel() override = default;
+    ~Sentinel() override;
 
     void Initialize() override {}
 
@@ -136,24 +135,27 @@ private:
     // 焼き込み：object3d_ のワールド行列でメッシュ三角形をワールド空間へ変換しBVHを構築する
     void BuildBvhCollider();
 
-    // パーティクル（被弾火花・撃破爆発）
-    std::unique_ptr<ParticleManager> particles_;
+    // パーティクル（被弾火花・撃破爆発）はシーンの GameParticles（particles_）に再生を頼む
     static constexpr const char* kHitSparkPreset_  = "HitSpark";  // Resources/Particle/HitSpark.json
     static constexpr const char* kExplosionPreset_ = "Explosion"; // Resources/Particle/Explosion.json
     static constexpr float kEffectOffsetY_ = 1.0f;                // エフェクトの発生高さ
 
-    // 紫のオーラ（足元から湧き上がる持続エミッタ）。
-    // 実体は particles_ が持つので、ここは参照するだけのポインタ。
+    // 紫のオーラ（足元から湧き上がる持続エフェクト）。初回の UpdateEmitters で作り、ハンドルで持つ
     static constexpr const char* kAuraPreset_ = "SentinelAura";   // Resources/Particle/SentinelAura.json
     static constexpr float kAuraOffsetY_ = 0.0f;                  // 湧き上がりの発生高さ（足元）
-    ParticleEmitterInstance* auraEmitter_ = nullptr;
+    jparticle::EffectHandle auraHandle_;
     bool auraPlaying_ = false;
 
     // コアの光（弱点の位置で光り続ける持続エミッタ）。
     // EnableCoreGlow() を呼んだ個体だけが持つ（＝中央コアのみ）。
     static constexpr const char* kCoreGlowPreset_ = "CoreGlow";   // Resources/Particle/CoreGlow.json
-    ParticleEmitterInstance* coreGlowEmitter_ = nullptr;
+    bool coreGlowEnabled_ = false;
+    jparticle::EffectHandle coreGlowHandle_;
     bool coreGlowPlaying_ = false;
+
+    // 持続エフェクトが無ければ作り（止めた状態で）、位置を追従させ、出す/止めるを切り替える
+    void DriveEmitter(jparticle::EffectHandle& handle, const char* preset, const Transform& tf,
+        bool& playing, bool shouldPlay);
 
     // 持続エミッタの追従と再生/停止。地中待機中と破壊後は出さない
     void UpdateEmitters();

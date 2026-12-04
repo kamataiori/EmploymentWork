@@ -5,6 +5,7 @@
 #include "engine/TimeManager.h"
 #include "engine/3d/Camera/Camera.h"
 #include "engine/UI/IDamagePopupSink.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 
 Sentinel::Sentinel(BaseScene* scene)
     : ObjectBase(scene)
@@ -39,21 +40,9 @@ void Sentinel::InitializeSentinel(const Vector3& placePos, float scale)
     hp_ = kMaxHP_;
     isDead_ = false;
 
-    // 撃破・被弾のパーティクル
-    particles_ = std::make_unique<ParticleManager>();
-    particles_->Initialize(VertexDataType::Plane);
-    particles_->LoadAllPresets();
-    if (camera_) {
-        particles_->SetCamera(camera_);
-    }
-
-    // 紫のオーラ（repeat=true の持続エミッタ）を1つだけ作って持ち続ける。
-    // 以後は毎フレーム位置を追従させ、Play/Stop の切り替えだけ行う。
-    // 登場前は地中なので、まず止めておく。
-    auraEmitter_ = particles_->EmitPreset(kAuraPreset_, transform);
-    if (auraEmitter_) {
-        auraEmitter_->Stop();
-    }
+    // 撃破・被弾のパーティクルはシーンの GameParticles に再生を頼む（SetParticles で注入される）。
+    // 紫のオーラ（repeat=true の持続エフェクト）は初回の UpdateEmitters で止めた状態で作り、
+    // 以後は毎フレーム位置を追従させ、出す/止めるの切り替えだけ行う。
     auraPlaying_ = false;
 
     // 被弾スフィア（kSentinel＝Defaultグループ・Trigger）
@@ -150,30 +139,38 @@ void Sentinel::SetCoreOffset(const Vector3& offset)
     }
 }
 
+Sentinel::~Sentinel()
+{
+    // 持続エフェクトを手放す（残っている粒子は消えるまで描かれ、その後自動で片付く）
+    if (particles_) {
+        particles_->Release(auraHandle_);
+        particles_->Release(coreGlowHandle_);
+    }
+}
+
 void Sentinel::EnableCoreGlow()
 {
-    if (!particles_ || coreGlowEmitter_) return;
-
-    // repeat=true の持続エミッタ。登場前は地中なので止めておく。
-    coreGlowEmitter_ = particles_->EmitPreset(kCoreGlowPreset_, transform);
-    if (coreGlowEmitter_) {
-        coreGlowEmitter_->Stop();
-    }
+    // repeat=true の持続エフェクト。実体は初回の UpdateEmitters で（止めた状態で）作る
+    coreGlowEnabled_ = true;
     coreGlowPlaying_ = false;
 }
 
-namespace {
-    // 持続エミッタの再生/停止を切り替える（Stop しても既存の粒子は寿命まで残る）
-    void ApplyEmitterPlaying(ParticleEmitterInstance* emitter, bool& playing, bool shouldPlay)
-    {
-        if (shouldPlay && !playing) {
-            emitter->Play();
-            playing = true;
-        }
-        else if (!shouldPlay && playing) {
-            emitter->Stop();
-            playing = false;
-        }
+void Sentinel::DriveEmitter(jparticle::EffectHandle& handle, const char* preset, const Transform& tf,
+    bool& playing, bool shouldPlay)
+{
+    if (!particles_) return;
+
+    if (!particles_->IsAlive(handle)) {
+        handle = particles_->PlayEmitter(preset, tf, jparticle::Lifetime::Manual);
+        particles_->SetEmitting(handle, false);
+        playing = false;
+    }
+    particles_->SetTransform(handle, tf);
+
+    // 発生タイマーが戻るので、切り替わった瞬間だけ反映する（止めても既存の粒子は寿命まで残る）
+    if (shouldPlay != playing) {
+        particles_->SetEmitting(handle, shouldPlay);
+        playing = shouldPlay;
     }
 }
 
@@ -183,19 +180,17 @@ void Sentinel::UpdateEmitters()
     const bool shouldPlay = !isDead_ && spawnState_ != SpawnState::Hidden;
 
     // 紫のオーラ：足元から湧き上がる（迫り上がり中は本体と一緒に上がってくる）
-    if (auraEmitter_) {
+    {
         Transform auraTf = transform;
         auraTf.translate.y += kAuraOffsetY_;
-        auraEmitter_->SetTransform(auraTf);
-        ApplyEmitterPlaying(auraEmitter_, auraPlaying_, shouldPlay);
+        DriveEmitter(auraHandle_, kAuraPreset_, auraTf, auraPlaying_, shouldPlay);
     }
 
-    // コアの光：弱点の位置に留まって光り続ける
-    if (coreGlowEmitter_) {
+    // コアの光：弱点の位置に留まって光り続ける（EnableCoreGlow した個体だけ）
+    if (coreGlowEnabled_) {
         Transform glowTf = transform;
         glowTf.translate = GetWeakPointPos();
-        coreGlowEmitter_->SetTransform(glowTf);
-        ApplyEmitterPlaying(coreGlowEmitter_, coreGlowPlaying_, shouldPlay);
+        DriveEmitter(coreGlowHandle_, kCoreGlowPreset_, glowTf, coreGlowPlaying_, shouldPlay);
     }
 }
 
@@ -204,8 +199,6 @@ void Sentinel::Update()
     if (isDead_) {
         // 破壊後はオーラを止める（残っている粒子はフェードしながら消える）
         UpdateEmitters();
-        // 破壊後もパーティクルは消えるまで進める
-        if (particles_) particles_->Update();
         return;
     }
 
@@ -230,8 +223,7 @@ void Sentinel::Update()
     object3d_->Update();
 
     UpdateEmitters();
-
-    if (particles_) particles_->Update();
+    // パーティクルの更新はシーンが GameParticles::Update でまとめて行う
 }
 
 void Sentinel::Draw()
@@ -243,7 +235,7 @@ void Sentinel::Draw()
 
 void Sentinel::ParticleDraw()
 {
-    if (particles_) particles_->Draw();
+    // パーティクルはシーンが GameParticles::Draw でまとめて描く
 }
 
 void Sentinel::OnCollision(const CollisionInfo& info)
@@ -275,7 +267,7 @@ void Sentinel::ApplyDamage(int amount)
         spark.scale = { 1.0f, 1.0f, 1.0f };
         spark.rotate = { 0.0f, 0.0f, 0.0f };
         spark.translate = GetWeakPointPos();
-        particles_->EmitPreset(kHitSparkPreset_, spark);
+        particles_->PlayEmitter(kHitSparkPreset_, spark);
     }
 
     hp_ -= amount;
@@ -294,7 +286,7 @@ void Sentinel::ApplyDamage(int amount)
             burst.rotate = { 0.0f, 0.0f, 0.0f };
             burst.translate = transform.translate;
             burst.translate.y += kEffectOffsetY_;
-            particles_->EmitPreset(kExplosionPreset_, burst);
+            particles_->PlayEmitter(kExplosionPreset_, burst);
         }
 
         // 撃破の手応え（軽いヒットストップ）
@@ -305,7 +297,4 @@ void Sentinel::ApplyDamage(int amount)
 void Sentinel::SetCamera(Camera* camera)
 {
     ObjectBase::SetCamera(camera);
-    if (particles_) {
-        particles_->SetCamera(camera);
-    }
 }

@@ -4,6 +4,7 @@
 #include <vector>
 
 class BaseScene;
+namespace jparticle::juego { class GameParticles; }
 class Camera;
 class CollisionManager;
 class IDamagePopupSink;
@@ -28,6 +29,8 @@ public:
     void Initialize(BaseScene* scene, const Vector3& center, float halfExtent);
 
     void SetCamera(Camera* camera);
+    // シーンのパーティクル窓口を配下へ配る
+    void SetParticles(jparticle::juego::GameParticles* particles);
     void SetDamagePopupSink(IDamagePopupSink* sink);
 
     // 全員を地中へ沈めて登場を待たせる（イントロ中は見えない）

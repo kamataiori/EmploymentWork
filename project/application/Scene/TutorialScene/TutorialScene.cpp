@@ -1,6 +1,9 @@
 #include "TutorialScene.h"
 #include "SceneManager.h"
 #include <Input.h>
+#include "DirectXCommon.h"
+#include "SrvManager.h"
+#include "TextureManager.h"
 
 void TutorialScene::Initialize()
 {
@@ -30,6 +33,11 @@ void TutorialScene::Initialize()
 
 	player_->Initialize();
 	player_->SetCamera(followCamera.get());
+
+	// パーティクル（シーンに1つ。更新・描画はシーンがまとめて行う）
+	particles_ = std::make_unique<jparticle::juego::GameParticles>(
+		*DirectXCommon::GetInstance(), *SrvManager::GetInstance(), *TextureManager::GetInstance());
+	player_->SetParticles(particles_.get());
 
 	// ===== 入力 =====
 	// 生成はプレイヤーの Initialize 後（移動・武器の担当が出来てから配るため）。
@@ -129,6 +137,9 @@ void TutorialScene::Update()
 	float dt = TimeManager::GetInstance()->GetDeltaTime();
 	tutorial_.Update(dt);
 
+	// パーティクルをまとめて進める
+	particles_->Update(dt);
+
 	// 衝突判定と応答
 	CheckAllColisions();
 
@@ -221,6 +232,7 @@ void TutorialScene::ForeGroundDraw()
 	// ここからparticle個々の描画
 	// ================================================
 
+	particles_->Draw(*followCamera);
 	player_->ParticleDraw();
 
 	// ================================================

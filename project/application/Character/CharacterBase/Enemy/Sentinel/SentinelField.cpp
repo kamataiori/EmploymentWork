@@ -29,6 +29,11 @@ void SentinelField::SetCamera(Camera* camera)
     for (auto& s : sentinels_) s->SetCamera(camera);
 }
 
+void SentinelField::SetParticles(jparticle::juego::GameParticles* particles)
+{
+    for (auto& s : sentinels_) s->SetParticles(particles);
+}
+
 void SentinelField::SetDamagePopupSink(IDamagePopupSink* sink)
 {
     for (auto& s : sentinels_) s->SetDamagePopupSink(sink);

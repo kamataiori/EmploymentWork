@@ -80,6 +80,17 @@ void ParticleWorld::Clear()
 	entries_.clear();
 }
 
+void ParticleWorld::Release(EffectHandle handle)
+{
+	for (Entry& e : entries_) {
+		if (e.id == handle.id) {
+			e.instance->Stop();
+			e.lifetime = Lifetime::AutoRelease;
+			return;
+		}
+	}
+}
+
 void ParticleWorld::Update(float dt)
 {
 	for (Entry& e : entries_) {

@@ -1,7 +1,6 @@
 #pragma once
 #include "BaseScene.h"
 #include "Object3d.h"
-#include "ParticleManager.h"
 #include "DrawLine.h"
 #include "DrawTriangle.h"
 #include "Sprite.h"
@@ -10,6 +9,7 @@
 #include <CollisionManager.h>
 #include <FollowCamera.h>
 #include <Player.h>
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 #include "GameSceneInput.h"
 #include "application/Scene/TutorialScene/TutorialController.h"
 #include <memory>
@@ -68,6 +68,9 @@ private:
 	// このシーンの入力。操作一式はゲームプレイと同じなので GameSceneInput を共用する
 	// （同じ操作に別の割り当て表を2つ持たないため）。
 	std::unique_ptr<GameSceneInput> sceneInput_;
+
+	// シーンのパーティクル（プレイヤーより先に宣言して後に破棄させる）
+	std::unique_ptr<jparticle::juego::GameParticles> particles_;
 
 	std::unique_ptr<FollowCamera> followCamera;
 

@@ -2,6 +2,7 @@
 #include "engine/TimeManager.h"
 #include "engine/3d/Camera/Camera.h"
 #include "engine/UI/IDamagePopupSink.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 #include <cmath>
 
 namespace {
@@ -38,12 +39,7 @@ void SwarmEnemy::InitializeSwarm()
     transform.scale = { kModelScale, kModelScale, kModelScale };
     object3d_->SetScale(transform.scale);
 
-    particles_ = std::make_unique<ParticleManager>();
-    particles_->Initialize(VertexDataType::Plane);
-    particles_->LoadAllPresets();
-    if (camera_) {
-        particles_->SetCamera(camera_);
-    }
+    // 火花・爆発のパーティクルはシーンの GameParticles に再生を頼む（SetParticles で注入される）
 
     // 本体（Enemyグループ・Trigger）。触れると Player 側の既存処理で被弾する。
     multiCollider_->Clear();
@@ -86,7 +82,6 @@ void SwarmEnemy::Respawn(const Vector3& spawnPos)
 void SwarmEnemy::Update()
 {
     if (isDead_) {
-        if (particles_) particles_->Update();
         return;
     }
 
@@ -153,8 +148,6 @@ void SwarmEnemy::Update()
     object3d_->SetTranslate(transform.translate);
     object3d_->SetRotate(transform.rotate);
     object3d_->Update();
-
-    if (particles_) particles_->Update();
 }
 
 void SwarmEnemy::Draw()
@@ -165,7 +158,7 @@ void SwarmEnemy::Draw()
 
 void SwarmEnemy::ParticleDraw()
 {
-    if (particles_) particles_->Draw();
+    // パーティクルはシーンが GameParticles::Draw でまとめて描く
 }
 
 void SwarmEnemy::OnCollision(const CollisionInfo& info)
@@ -205,7 +198,7 @@ void SwarmEnemy::ApplyDamage(int amount)
         spark.rotate = { 0.0f, 0.0f, 0.0f };
         spark.translate = transform.translate;
         spark.translate.y += kEffectOffsetY_;
-        particles_->EmitPreset(kHitSparkPreset_, spark);
+        particles_->PlayEmitter(kHitSparkPreset_, spark);
     }
 
     hp_ -= amount;
@@ -220,7 +213,7 @@ void SwarmEnemy::ApplyDamage(int amount)
             burst.rotate = { 0.0f, 0.0f, 0.0f };
             burst.translate = transform.translate;
             burst.translate.y += kEffectOffsetY_;
-            particles_->EmitPreset(kExplosionPreset_, burst);
+            particles_->PlayEmitter(kExplosionPreset_, burst);
         }
         TimeManager::GetInstance()->RequestHitStop(HitStopPreset::Heavy());
     }
@@ -229,7 +222,4 @@ void SwarmEnemy::ApplyDamage(int amount)
 void SwarmEnemy::SetCamera(Camera* camera)
 {
     ObjectBase::SetCamera(camera);
-    if (particles_) {
-        particles_->SetCamera(camera);
-    }
 }

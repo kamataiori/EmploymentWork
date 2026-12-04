@@ -2,6 +2,7 @@
 #include "engine/TimeManager.h"
 #include "engine/3d/Camera/Camera.h"
 #include "engine/UI/IDamagePopupSink.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 #include <WinApp.h>
 #include <cmath>
 
@@ -58,13 +59,7 @@ void MinionEnemy::InitializeMinion(const Vector3& spawnPos)
 	shockwaveTimer_ = 0.0f;
 	explodeTimer_ = 0.0f;
 
-	// 撃破時の爆発パーティクル（この個体専用）。Explosion.json を読み込んでおく。
-	particles_ = std::make_unique<ParticleManager>();
-	particles_->Initialize(VertexDataType::Plane);
-	particles_->LoadAllPresets();
-	if (camera_) {
-		particles_->SetCamera(camera_);
-	}
+	// 爆発・火花のパーティクルはシーンの GameParticles に再生を頼む（SetParticles で注入される）
 
 	// 頭上HPピップ（HP.pngを実寸サイズで kMaxHP_ 枚作成し、横並びで表示する）
 	// 位置はUpdate内で毎フレーム頭上に追従させる
@@ -355,8 +350,7 @@ void MinionEnemy::Update()
 				burst.rotate = { 0.0f, 0.0f, 0.0f };
 				burst.translate = hitBasePos_;
 				burst.translate.y += kExplosionOffsetY_; // 体の中心あたりから噴き出す
-				// EmitterInstance 経路で出す（EmitByPresetName の particleList 経路は描画されないため）。
-				particles_->EmitPreset(kExplosionPreset_, burst);
+				particles_->PlayEmitter(kExplosionPreset_, burst);
 			}
 		}
 		break;
@@ -392,10 +386,7 @@ void MinionEnemy::Update()
 	// 頭上HPバーの追従と表示更新
 	UpdateHpBar();
 
-	// 爆発パーティクルの更新（発生後、消滅まで毎フレーム進める）
-	if (particles_) {
-		particles_->Update();
-	}
+	// パーティクルの更新はシーンが GameParticles::Update でまとめて行う
 }
 
 void MinionEnemy::UpdateHpBar()
@@ -460,9 +451,7 @@ void MinionEnemy::Draw()
 
 void MinionEnemy::ParticleDraw()
 {
-	if (particles_) {
-		particles_->Draw();
-	}
+	// パーティクルはシーンが GameParticles::Draw でまとめて描く
 }
 
 void MinionEnemy::ForeGroundDraw()
@@ -500,14 +489,14 @@ void MinionEnemy::ApplyDamage(int amount)
 		damageSink_->SpawnDamage(GetTargetCenter(), amount);
 	}
 
-	// 被弾した瞬間に火花を飛び散らせる（描画される EmitPreset 経路で出す）
+	// 被弾した瞬間に火花を飛び散らせる
 	if (particles_) {
 		Transform spark{};
 		spark.scale = { 1.0f, 1.0f, 1.0f };
 		spark.rotate = { 0.0f, 0.0f, 0.0f };
 		spark.translate = transform.translate;
 		spark.translate.y += kHitSparkOffsetY_;
-		particles_->EmitPreset(kHitSparkPreset_, spark);
+		particles_->PlayEmitter(kHitSparkPreset_, spark);
 	}
 
 	hp_ -= amount;
@@ -564,7 +553,4 @@ void MinionEnemy::ApplyDamage(int amount)
 void MinionEnemy::SetCamera(Camera* camera)
 {
 	ObjectBase::SetCamera(camera);
-	if (particles_) {
-		particles_->SetCamera(camera);
-	}
 }

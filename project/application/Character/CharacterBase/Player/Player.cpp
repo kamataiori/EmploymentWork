@@ -2,7 +2,7 @@
 #include "PlayerWeapon.h"
 #include <FollowCamera.h>
 #include "engine/TimeManager.h"
-#include "ParticleManager.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 
 #ifdef max
 #undef max
@@ -11,9 +11,13 @@
 #undef min
 #endif
 
-// 前方宣言した ParticleManager / ParticleEmitterInstance がここでは完全型になるため、
-// unique_ptr メンバを安全に破棄できる。
-Player::~Player() = default;
+Player::~Player()
+{
+	// オーラを手放す（残っている粒子は消えるまで描かれ、その後自動で片付く）
+	if (particles_) {
+		particles_->Release(auraHandle_);
+	}
+}
 
 void Player::Initialize()
 {
@@ -107,21 +111,34 @@ void Player::Initialize()
 	weapon_->Initialize();
 
 
-	// ===== 通常状態の剣オーラ用パーティクル =====
-	// 何もしていないときに剣から立ち上るオーラ。持続エミッタを1つだけ生成して保持し、
-	// 毎フレーム位置の追従と Play/Stop の切り替えだけ行う。
-	swordAura_ = std::make_unique<ParticleManager>();
-	swordAura_->Initialize(VertexDataType::Plane);
-	swordAura_->LoadAllPresets(); // Resources/Particle/SwordAura.json を含めて読み込む
-	if (camera_) {
-		swordAura_->SetCamera(camera_);
-	}
-	// 持続エミッタを生成（repeat=true のプリセット）。最初は止めておき、通常状態で再生する。
-	auraEmitter_ = swordAura_->EmitPreset(kSwordAuraPresetName_, transform);
-	if (auraEmitter_) {
-		auraEmitter_->Stop();
+	// ===== 剣オーラ用パーティクル =====
+	// 持続エフェクトはシーンのパーティクル窓口に初回使用時に作る（EnsureAura）。
+	// 再初期化（リトライ等）のときは止めた状態に戻す。
+	if (particles_) {
+		particles_->SetEmitting(auraHandle_, false);
 	}
 	auraPlaying_ = false;
+}
+
+void Player::EnsureAura(const Transform& auraTransform)
+{
+	if (!particles_ || particles_->IsAlive(auraHandle_)) {
+		return;
+	}
+	// repeat=true のプリセットを手動寿命で作り、止めた状態にしておく
+	auraHandle_ = particles_->PlayEmitter(kSwordAuraPresetName_, auraTransform, jparticle::Lifetime::Manual);
+	particles_->SetEmitting(auraHandle_, false);
+	auraPlaying_ = false;
+}
+
+void Player::SetAuraPlaying(bool playing)
+{
+	if (!particles_ || playing == auraPlaying_) {
+		return;
+	}
+	// 発生タイマーが戻るので、切り替わった瞬間だけ反映する
+	particles_->SetEmitting(auraHandle_, playing);
+	auraPlaying_ = playing;
 }
 
 void Player::SetPlayerInput(const IPlayerInput* input)
@@ -182,13 +199,7 @@ void Player::Update()
 		}
 
 		// 死亡中はオーラを止める（残っている粒子はフェードしながら消える）
-		if (swordAura_) {
-			if (auraEmitter_ && auraPlaying_) {
-				auraEmitter_->Stop();
-				auraPlaying_ = false;
-			}
-			swordAura_->Update();
-		}
+		SetAuraPlaying(false);
 
 		return;
 	}
@@ -284,28 +295,18 @@ void Player::Update()
 		eSkillActive = w->IsESkillActive();
 	}
 	const bool auraShouldPlay = !isDead_ && eSkillActive;
-	if (swordAura_ && auraEmitter_) {
+	if (particles_) {
 		// 剣そのもののワールド座標へエミッタを追従させる
 		// （手に持っている間も、スキルで切り離して振り回している間も剣の位置に付いてくる）
 		Transform auraTf = transform;
 		if (sword_) {
 			auraTf.translate = sword_->GetWorldPosition();
 		}
-		auraEmitter_->SetTransform(auraTf);
-
-		// Play() は emitTimer をリセットするため、状態が切り替わった瞬間だけ呼ぶ
-		if (auraShouldPlay && !auraPlaying_) {
-			auraEmitter_->Play();
-			auraPlaying_ = true;
-		}
-		else if (!auraShouldPlay && auraPlaying_) {
-			auraEmitter_->Stop();
-			auraPlaying_ = false;
-		}
+		EnsureAura(auraTf);
+		particles_->SetTransform(auraHandle_, auraTf);
+		SetAuraPlaying(auraShouldPlay);
 	}
-	if (swordAura_) {
-		swordAura_->Update();
-	}
+	// パーティクルの更新はシーンが GameParticles::Update でまとめて行う
 }
 
 void Player::UpdateVisual()
@@ -344,9 +345,7 @@ void Player::AnimationDraw()
 
 void Player::ParticleDraw()
 {
-	if (swordAura_) {
-		swordAura_->Draw();
-	}
+	// パーティクルはシーンが GameParticles::Draw でまとめて描く
 }
 
 void Player::OnCollision()
@@ -411,11 +410,6 @@ void Player::SetCamera(Camera* camera)
 	if (mover_) mover_->SetCamera(camera);
 
 	sword_->SetCamera(camera);
-
-	// パーティクル側にも同じカメラを渡す
-	if (swordAura_) {
-		swordAura_->SetCamera(camera);
-	}
 
 	// 必要なら武器や他のオブジェクトにもここで渡せる
 	// if (weapon_) { weapon_->SetCamera(camera); } みたいな感じで拡張可能

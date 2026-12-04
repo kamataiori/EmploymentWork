@@ -9,7 +9,6 @@
 #include "BaseScene.h"
 #include "Audio.h"
 #include "Light.h"
-#include "ParticleManager.h"
 #include "Player.h"
 #include "DrawLine.h"
 #include "CollisionManager.h"
@@ -28,6 +27,7 @@
 #include "GameSceneInput.h"
 #include "Flow/GameFlowContext.h"
 #include "Flow/GameFlowStateMachine.h"
+#include "JuegoParticle/Integration/JuegoEngine/GameParticles.h"
 
 class SkillChargePips;
 class MissionBanner;
@@ -85,6 +85,10 @@ private:
 	void SyncCursorWithPauseState();
 
 	// ================================================
+
+	// シーンのパーティクル（全オブジェクト共通の窓口）。
+	// キャラクターのデストラクタが持続エフェクトを手放すので、キャラより先に宣言して後に破棄させる
+	std::unique_ptr<jparticle::juego::GameParticles> particles_;
 
 	std::unique_ptr<Camera> camera1 = std::make_unique<Camera>();
 	std::unique_ptr<FollowCamera> followCamera;

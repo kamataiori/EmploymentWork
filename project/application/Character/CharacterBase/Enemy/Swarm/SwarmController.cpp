@@ -37,6 +37,11 @@ void SwarmController::SetCamera(Camera* camera)
     for (auto& e : enemies_) e->SetCamera(camera);
 }
 
+void SwarmController::SetParticles(jparticle::juego::GameParticles* particles)
+{
+    for (auto& e : enemies_) e->SetParticles(particles);
+}
+
 void SwarmController::SetDamagePopupSink(IDamagePopupSink* sink)
 {
     sink_ = sink;

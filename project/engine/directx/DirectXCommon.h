@@ -479,8 +479,8 @@ private:
 
 	// コンパイル済みシェーダーのキャッシュ。キーは「パス|プロファイル」。
 	// 同じ hlsl は何度 CompileShader を呼ばれても一度しかコンパイルしない。
-	// （ParticleManager 等はインスタンスを作るたびに全ブレンドモード分の PSO を
-	//   組み直すため、キャッシュが無いとゲーム中の生成でフレームが止まる）
+	// （PSO をインスタンスごとに組み直すクラスがあると、キャッシュが無い場合に
+	//   ゲーム中の生成でフレームが止まる）
 	std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<IDxcBlob>> shaderCache_;
 
 

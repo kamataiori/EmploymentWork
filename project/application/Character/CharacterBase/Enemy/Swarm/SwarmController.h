@@ -4,6 +4,7 @@
 #include <vector>
 
 class BaseScene;
+namespace jparticle::juego { class GameParticles; }
 class Camera;
 class CollisionManager;
 class IDamagePopupSink;
@@ -28,6 +29,8 @@ public:
                     const Vector3& ringCenter, float ringRadius);
 
     void SetCamera(Camera* camera);
+    // シーンのパーティクル窓口を配下へ配る
+    void SetParticles(jparticle::juego::GameParticles* particles);
     void SetDamagePopupSink(IDamagePopupSink* sink);
 
     // 第1波を出して波の進行を開始する（SwarmWaveState の入りで呼ぶ）

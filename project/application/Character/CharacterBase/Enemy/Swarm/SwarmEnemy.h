@@ -2,7 +2,6 @@
 #include "ObjectBase.h"
 #include "ITarget.h"
 #include <CollisionTypeIdDef.h>
-#include "ParticleManager.h"
 #include <memory>
 
 class IDamagePopupSink;
@@ -105,7 +104,6 @@ private:
     int hp_ = kMaxHP_;
 
     // パーティクル
-    std::unique_ptr<ParticleManager> particles_;
     static constexpr const char* kHitSparkPreset_  = "HitSpark";
     static constexpr const char* kExplosionPreset_ = "Explosion";
     static constexpr float kEffectOffsetY_ = 1.0f;
