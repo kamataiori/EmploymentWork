@@ -2,6 +2,7 @@
 #include "../Core/Serialization.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace jparticle::editor {
@@ -25,6 +26,11 @@ constexpr float kStatusDisplayTime = 4.0f;
 
 // ----- Undo -----
 constexpr size_t kMaxUndoEntries = 100;
+
+// プレビューでエミッタを動かすとき
+constexpr float kTwoPi = kPi * 2.0f;
+constexpr float kMaxPreviewMoveRadius = 50.0f;
+constexpr float kMaxPreviewMoveSpeed = 5.0f;
 
 const char* const kSystemPrefix = "S:";
 const char* const kEmitterPrefix = "E:";
@@ -60,7 +66,14 @@ void ParticleEditor::Update(float dt)
 {
 	// ----- プレビュー -----
 	if (!previewPaused_) {
-		world_->Update(dt * previewSpeed_);
+		const float previewDt = dt * previewSpeed_;
+		if (previewMove_) {
+			previewMoveAngle_ = std::fmod(previewMoveAngle_ + previewDt * previewMoveSpeed_ * kTwoPi, kTwoPi);
+			if (SystemInstance* instance = world_->Find(previewHandle_)) {
+				instance->SetTransform(CurrentPreviewTransform());
+			}
+		}
+		world_->Update(previewDt);
 	}
 
 	// 終わったら少し待って再生し直す
@@ -327,9 +340,15 @@ void ParticleEditor::DrawPreviewSettingsPopup()
 	bool moved = false;
 	moved |= ImGui::DragFloat3("位置", &previewTransform_.translate.x, 0.1f);
 	moved |= ImGui::DragFloat3("回転", &previewTransform_.rotate.x, 0.01f);
+	ImGui::Checkbox("エミッタを動かす（円を描いて回る）", &previewMove_);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("移動距離ごとの発生や「エミッタの移動についていく」の確認用"); }
+	if (previewMove_) {
+		moved |= ImGui::DragFloat("回る半径 (m)", &previewMoveRadius_, 0.05f, 0.0f, kMaxPreviewMoveRadius, "%.2f");
+		moved |= ImGui::DragFloat("回る速さ (周/秒)", &previewMoveSpeed_, 0.01f, 0.0f, kMaxPreviewMoveSpeed, "%.2f");
+	}
 	if (moved) {
 		if (SystemInstance* instance = world_->Find(previewHandle_)) {
-			instance->SetTransform(previewTransform_);
+			instance->SetTransform(CurrentPreviewTransform());
 		}
 	}
 	ImGui::SeparatorText("繰り返し");
@@ -402,12 +421,24 @@ void ParticleEditor::RestartPreview()
 	replayTimer_ = 0.0f;
 	previewHandle_ = {};
 	if (openedKind_ == AssetKind::System) {
-		previewHandle_ = world_->PlaySystem(openedName_, previewTransform_);
+		previewHandle_ = world_->PlaySystem(openedName_, CurrentPreviewTransform());
 	}
 	else if (openedKind_ == AssetKind::Emitter) {
-		previewHandle_ = world_->PlayEmitter(openedName_, previewTransform_);
+		previewHandle_ = world_->PlayEmitter(openedName_, CurrentPreviewTransform());
 	}
 	ApplyEmitterVisibility();
+}
+
+Transform ParticleEditor::CurrentPreviewTransform() const
+{
+	Transform t = previewTransform_;
+	if (previewMove_) {
+		t.translate.x += std::cos(previewMoveAngle_) * previewMoveRadius_;
+		t.translate.z += std::sin(previewMoveAngle_) * previewMoveRadius_;
+		// 進む向き（円の接線）を向かせる：剣先・銃口のように向きを持つ形の確認用
+		t.rotate.y = previewTransform_.rotate.y - previewMoveAngle_;
+	}
+	return t;
 }
 
 bool ParticleEditor::IsEmitterShown(const std::string& emitterName) const

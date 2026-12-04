@@ -99,6 +99,7 @@ private:
 	bool DrawSectionLifetime(EmitterAsset& emitter);
 	bool DrawFeatures(ModuleSection section, EmitterAsset& emitter);  // 付いている追加機能と「+ 機能を追加」
 	bool DrawFeatureBody(Feature feature, EmitterAsset& emitter);
+	void OnFeatureAdded(Feature feature);  // 付けた直後にプレビュー側で合わせること（エミッタを動かす等）
 	bool DrawCurveField(const char* label, EmitterAsset& emitter, Curve1D& curve, const char* key, const CurveEditor::Range& range);
 	bool DrawTextureCombo(EmitterAsset& emitter);
 	void DrawTemplatePicker(const char* popupId, bool addToOpenedSystem);
@@ -116,6 +117,7 @@ private:
 	void SelectSystemRoot();
 	void SelectSlot(int slotIndex);
 	void RestartPreview();
+	Transform CurrentPreviewTransform() const;  // 「エミッタを動かす」を反映した発生位置
 	void ApplyEmitterVisibility();
 	bool IsEmitterShown(const std::string& emitterName) const;
 
@@ -187,6 +189,11 @@ private:
 	float previewSpeed_ = 1.0f;
 	bool pendingRestart_ = false;      // System 設定の変更後、編集が終わったら再生し直す
 	size_t previewParticleCount_ = 0;
+	// エミッタを円を描いて動かす（移動距離ごとの発生・ついていく設定の確認用。保存しない）
+	bool previewMove_ = false;
+	float previewMoveRadius_ = 2.0f;   // m
+	float previewMoveSpeed_ = 0.5f;    // 周/秒
+	float previewMoveAngle_ = 0.0f;    // ラジアン
 
 	// ----- 未保存チェック用（"E:name" / "S:name" → 保存時の JSON） -----
 	std::map<std::string, std::string> savedSnapshots_;

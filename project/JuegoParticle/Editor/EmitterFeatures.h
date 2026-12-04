@@ -21,6 +21,9 @@ enum class ModuleSection {
 enum class Feature {
 	Drag,      // 空気抵抗
 	CurlNoise, // カールノイズ
+	SpawnShape,      // 発生の形
+	SpawnByDistance, // 移動距離ごとに発生
+	ColorRandom,     // 色ランダム
 	Count,
 };
 

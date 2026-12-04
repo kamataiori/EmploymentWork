@@ -52,8 +52,12 @@ public:
 
 private:
 	void UpdateSpawn(float dt);
+	void SpawnAlongPath();
 	void UpdateParticles(float dt);
-	Particle MakeParticle();
+	// worldOrigin: 発生させるワールド座標（ふつうはエミッタの位置）
+	Particle MakeParticle(const Vec3& worldOrigin);
+	// 発生の形から、中心からのずれと外向きの向き（エミッタの回転込み）を決める
+	void SampleShape(const SpawnShapeFeature& shape, Vec3& offset, Vec3& direction);
 
 	std::shared_ptr<const EmitterAsset> asset_;
 	Transform transform_{};
@@ -63,6 +67,11 @@ private:
 
 	float emitTimer_ = 0.0f;
 	float time_ = 0.0f;      // 生成からの経過時間（ノイズの模様を流すのに使う）
+
+	// 移動距離ごとの発生
+	Vec3  lastSpawnPosition_{};
+	bool  hasLastSpawnPosition_ = false;
+	float distanceSinceSpawn_ = 0.0f;
 	bool  playing_ = true;
 	bool  visible_ = true;
 };

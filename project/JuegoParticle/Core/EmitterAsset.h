@@ -74,6 +74,48 @@ struct CurlNoiseFeature {
 	Curve1D strengthCurve;                   // NormalizedAge に対する強さの倍率
 };
 
+// 発生の形（値は JSON に整数で保存される。追加は末尾に）
+enum class SpawnShape : int {
+	Sphere = 0,        // 球の中
+	SphereSurface = 1, // 球の表面
+	Disc = 2,          // 円（面）
+	Circle = 3,        // 円周（リング）
+	Cone = 4,          // 円すい
+	Count,
+};
+
+// 発生の形：形の中から出し、中心から外向きに飛ばす
+// ・円と円すいは「上（+Y）」が基準の向き。rotate で傾ける
+// ・エミッタの回転にも合わせる（銃口・剣の向きなど）
+struct SpawnShapeFeature {
+	static constexpr float kDefaultRadius = 0.5f;
+	static constexpr float kDefaultConeAngle = 30.0f;
+	static constexpr float kDefaultOutwardSpeed = 3.0f;
+
+	bool enabled = false;
+	SpawnShape shape = SpawnShape::SphereSurface;
+	float radius = kDefaultRadius;
+	float coneAngle = kDefaultConeAngle;       // 円すいの広がり（中心からの角度・度）
+	Vec3  rotate{};                            // 形の傾き（度）
+	float outwardSpeed = kDefaultOutwardSpeed; // 外向きの速さ（m/秒）。マイナスで内向き
+	RandomRange1 outwardSpeedRandom;
+};
+
+// 移動距離ごとに発生：エミッタが spacing 進むごとに1個出す（弾・剣の軌跡）
+struct SpawnByDistanceFeature {
+	static constexpr float kDefaultSpacing = 0.2f;
+
+	bool  enabled = false;
+	float spacing = kDefaultSpacing; // 何 m ごとに出すか
+	bool  distanceOnly = true;       // true: 時間では出さない（移動したときだけ）
+};
+
+// 色ランダム：「色」と otherColor の間でランダムに決める
+struct ColorRandomFeature {
+	bool enabled = false;
+	Vec4 otherColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+};
+
 // ===============================================
 // 各モジュール（Niagara のモジュール相当）
 // ===============================================
@@ -92,6 +134,10 @@ struct EmitterSpawnModule {
 	bool     repeat = false;        // 繰り返し発生するか
 	bool     useRandomPosition = false;
 	bool     useLocalSpace = false; // true: 粒子座標をエミッタ基準の相対座標で持つ
+
+	// 追加機能
+	SpawnShapeFeature shape;
+	SpawnByDistanceFeature byDistance;
 };
 
 // --- Particle Spawn ---
@@ -138,6 +184,9 @@ struct RenderModule {
 	ColorGradient colorGradient;
 	// age(0〜1) → グラデーションの t(0〜1)
 	Curve1D gradientTimeCurve;
+
+	// 追加機能
+	ColorRandomFeature colorRandom;
 };
 
 // ===============================================

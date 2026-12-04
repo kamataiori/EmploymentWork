@@ -42,6 +42,12 @@ constexpr float kMinCurlFrequency = 0.01f;
 constexpr float kMaxCurlFrequency = 10.0f;
 constexpr float kMaxCurlScroll = 10.0f;
 constexpr float kPercent = 100.0f;
+constexpr float kMaxShapeRadius = 100.0f;
+constexpr float kMaxConeAngle = 180.0f;
+constexpr float kMaxShapeTilt = 360.0f;
+constexpr float kMinSpawnSpacing = 0.01f;
+constexpr float kMaxSpawnSpacing = 10.0f;
+constexpr float kFeatureMenuGap = 16.0f;   // 追加メニューの名前と説明の間
 
 // ----- タイムライン -----
 constexpr float kTimelineRowHeight = 22.0f;
@@ -75,6 +81,7 @@ const ImVec4 kAccentButtonColor = ImVec4(0.85f, 0.55f, 0.15f, 1.0f);
 const ImVec4 kFeatureTitleColor = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
 
 const char* const kShapeNames[] = { "四角（板）", "リング", "円柱" };
+const char* const kSpawnShapeNames[] = { "球の中", "球の表面", "円（面）", "円周（ふち）", "円すい" };
 const char* const kBlendNames[] = { "なし（不透明）", "通常（半透明）", "加算（光る）", "減算", "乗算", "スクリーン" };
 
 enum class SpawnMode { Burst, Rate, Interval };
@@ -821,12 +828,19 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 		IsZero(u.rotationSpeed) && !u.rotationRandom.useRandom &&
 		IsZero(u.scaleSpeed) && !u.scaleRandom.useRandom && !u.scaleCurve.IsActive() &&
 		!emitter.emitterSpawn.useRandomPosition && !emitter.particleSpawn.initialOffsetRandom.useRandom &&
-		!u.curlNoise.enabled;
+		!u.curlNoise.enabled &&
+		!(emitter.emitterSpawn.shape.enabled && (emitter.emitterSpawn.shape.outwardSpeed != 0.0f || emitter.emitterSpawn.shape.outwardSpeedRandom.useRandom));
 	if (noMotion) {
 		hints.push_back("動きがありません（その場に出て消えます）。「動き」で速度を付けられます");
 	}
 	if (u.drag.enabled && u.drag.strength >= kStrongDragHint) {
 		hints.push_back("空気抵抗が強く、出た直後にほぼ止まります（「動き」の空気抵抗）");
+	}
+	if (emitter.emitterSpawn.byDistance.enabled && emitter.emitterSpawn.byDistance.distanceOnly && !previewMove_) {
+		hints.push_back("移動距離ごとに発生：エミッタが止まっているので出ません（「表示設定」でエミッタを動かせます）");
+	}
+	if (emitter.render.colorRandom.enabled && emitter.render.colorGradient.IsActive()) {
+		hints.push_back("「時間で色を変える」を使っている間は、色ランダムは効きません");
 	}
 	if (u.curlNoise.enabled && u.curlNoise.strength <= 0.0f) {
 		hints.push_back("カールノイズの強さが 0 のため効いていません");
@@ -843,11 +857,11 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 // ===============================================
 // セクション（モジュール）
 // ===============================================
-bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
-{
-	EmitterSpawnModule& s = emitter.emitterSpawn;
-	if (!SectionHeader("発生", SpawnSummary(s), "spawn", kSpawnColor, true)) { return false; }
+namespace {
 
+// 発生のしかた（一度に / 出し続ける / 間隔をあけて）
+bool DrawSpawnTiming(EmitterSpawnModule& s)
+{
 	bool changed = false;
 	const SpawnMode mode = GetSpawnMode(s);
 	int m = static_cast<int>(mode);
@@ -906,10 +920,33 @@ bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 	}
 	}
 
+	return changed;
+}
+
+} // namespace
+
+bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
+{
+	EmitterSpawnModule& s = emitter.emitterSpawn;
+	const std::string spawnSummary = (s.byDistance.enabled && s.byDistance.distanceOnly)
+		? Fmt("移動 %.2fm ごとに1個", s.byDistance.spacing)
+		: SpawnSummary(s);
+	if (!SectionHeader("発生", spawnSummary + FeatureSummary(ModuleSection::Spawn, emitter), "spawn", kSpawnColor, true)) { return false; }
+
+	bool changed = false;
+	if (s.byDistance.enabled && s.byDistance.distanceOnly) {
+		ImGui::TextDisabled("時間では出さず、エミッタが動いたときだけ出します");
+		ImGui::TextDisabled("（下の「移動距離ごとに発生」）");
+	}
+	else {
+		changed |= DrawSpawnTiming(s);
+	}
+
 	ImGui::Spacing();
 	changed |= ImGui::Checkbox("出る位置を ±1 の範囲でばらつかせる", &s.useRandomPosition);
 	changed |= ImGui::Checkbox("出た後もエミッタの移動についていく", &s.useLocalSpace);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オン: 剣先のオーラのように持ち主と一緒に動く\nオフ: 出た場所に残る（足跡・煙など）"); }
+	changed |= DrawFeatures(ModuleSection::Spawn, emitter);
 	return changed;
 }
 
@@ -956,7 +993,8 @@ bool ParticleEditor::DrawSectionLook(EmitterAsset& emitter)
 	const std::string& path = es.textureFilePath;
 	const std::string textureName = path.empty() ? "テクスチャなし" : std::filesystem::path(path).filename().string();
 	const int blendIndex = std::clamp(static_cast<int>(es.blendMode), 0, static_cast<int>(IM_ARRAYSIZE(kBlendNames)) - 1);
-	if (!SectionHeader("見た目", std::string(kBlendNames[blendIndex]) + " / " + textureName, "look", kLookColor, true)) {
+	if (!SectionHeader("見た目", std::string(kBlendNames[blendIndex]) + " / " + textureName + FeatureSummary(ModuleSection::Look, emitter),
+		"look", kLookColor, true)) {
 		return false;
 	}
 
@@ -977,6 +1015,7 @@ bool ParticleEditor::DrawSectionLook(EmitterAsset& emitter)
 	changed |= ImGui::Checkbox("いつもカメラの方を向く", &r.useBillboard);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると「向き」の回転どおりに置かれる（地面に沿うリングなど）"); }
 	changed |= ImGui::Checkbox("テクスチャを上下反転", &r.flipY);
+	changed |= DrawFeatures(ModuleSection::Look, emitter);
 	return changed;
 }
 
@@ -1057,11 +1096,16 @@ bool ParticleEditor::DrawFeatures(ModuleSection section, EmitterAsset& emitter)
 	}
 	ImGui::EndDisabled();
 	if (ImGui::BeginPopup(popupId.c_str())) {
+		float labelWidth = 0.0f;
+		for (const Feature feature : features) {
+			labelWidth = (std::max)(labelWidth, ImGui::CalcTextSize(GetFeatureInfo(feature).label).x);
+		}
 		for (const Feature feature : features) {
 			if (IsFeatureEnabled(emitter, feature)) { continue; }
 			const FeatureInfo& info = GetFeatureInfo(feature);
-			if (ImGui::Selectable(info.label, false, 0, ImVec2(kTemplateDescriptionOffset, 0.0f))) {
+			if (ImGui::Selectable(info.label, false, 0, ImVec2(labelWidth + kFeatureMenuGap, 0.0f))) {
 				AddFeature(emitter, feature);
+				OnFeatureAdded(feature);
 				changed = true;
 			}
 			ImGui::SameLine();
@@ -1100,10 +1144,53 @@ bool ParticleEditor::DrawFeatureBody(Feature feature, EmitterAsset& emitter)
 		changed |= DrawCurveField("強さの変化（倍率）", emitter, c.strengthCurve, "curlstrength", multiplier);
 		break;
 	}
+	case Feature::SpawnShape: {
+		SpawnShapeFeature& f = emitter.emitterSpawn.shape;
+		int shape = static_cast<int>(f.shape);
+		if (ImGui::Combo("形##spawnshape", &shape, kSpawnShapeNames, IM_ARRAYSIZE(kSpawnShapeNames))) {
+			f.shape = static_cast<SpawnShape>(shape);
+			changed = true;
+		}
+		changed |= ImGui::DragFloat("半径 (m)", &f.radius, 0.01f, 0.0f, kMaxShapeRadius, "%.2f");
+		if (f.shape == SpawnShape::Cone) {
+			changed |= ImGui::DragFloat("広がる角度 (度)", &f.coneAngle, 0.5f, 0.0f, kMaxConeAngle, "%.0f");
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("まっすぐ上から何度まで広がるか。90 で半球、180 で全方向"); }
+		}
+		changed |= ImGui::DragFloat3("傾き (度)", &f.rotate.x, 0.5f, -kMaxShapeTilt, kMaxShapeTilt, "%.0f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("円・円すいは上向き（地面と平行な円）が基準。X を 90 にすると横向き"); }
+		changed |= DrawFloatParam("外向きの速さ (m/秒)", f.outwardSpeed, f.outwardSpeedRandom, 0.05f, -kLargeRange, kLargeRange,
+			"形の中心から外へ（円すいは開いている方へ）飛ばす。マイナスで内向き。「動き」の速度に足される");
+		break;
+	}
+	case Feature::SpawnByDistance: {
+		SpawnByDistanceFeature& f = emitter.emitterSpawn.byDistance;
+		changed |= ImGui::DragFloat("間隔 (m)", &f.spacing, 0.005f, kMinSpawnSpacing, kMaxSpawnSpacing, "%.3f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("エミッタが何 m 進むごとに1個出すか。小さいほど密な軌跡"); }
+		changed |= ImGui::Checkbox("時間では出さない（動いたときだけ）", &f.distanceOnly);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると、上の「発生のしかた」とあわせて両方で出す"); }
+		ImGui::Checkbox("プレビューでエミッタを動かす", &previewMove_);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("プレビューだけの設定（保存されない）。「表示設定」でも変えられる"); }
+		break;
+	}
+	case Feature::ColorRandom: {
+		ColorRandomFeature& f = emitter.render.colorRandom;
+		changed |= ImGui::ColorEdit4("もう一方の色", &f.otherColor.x);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("上の「色」とこの色の間で、粒ごとにランダムな色になる"); }
+		break;
+	}
 	case Feature::Count:
 		break;
 	}
 	return changed;
+}
+
+void ParticleEditor::OnFeatureAdded(Feature feature)
+{
+	// 移動距離ごとの発生は、エミッタが動かないとプレビューで何も出ない
+	if (feature == Feature::SpawnByDistance && !previewMove_) {
+		previewMove_ = true;
+		SetStatus("プレビューでエミッタを動かしています（「表示設定」で止められます）");
+	}
 }
 
 bool ParticleEditor::DrawCurveField(const char* label, EmitterAsset& emitter, Curve1D& curve, const char* key, const CurveEditor::Range& range)

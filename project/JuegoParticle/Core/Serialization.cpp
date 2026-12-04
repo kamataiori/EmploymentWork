@@ -172,6 +172,65 @@ void ReadFeatures(const json& pu, ParticleUpdateModule& u)
 	}
 }
 
+SpawnShape ToSpawnShape(int value)
+{
+	if (value < 0 || value >= static_cast<int>(SpawnShape::Count)) {
+		return SpawnShape::SphereSurface;
+	}
+	return static_cast<SpawnShape>(value);
+}
+
+void WriteSpawnFeatures(json& sp, const EmitterSpawnModule& s)
+{
+	if (s.shape.enabled) {
+		const SpawnShapeFeature& f = s.shape;
+		sp["shape"] = {
+			{ "shape", static_cast<int>(f.shape) },
+			{ "radius", f.radius },
+			{ "coneAngle", f.coneAngle },
+			{ "rotate", ToJson(f.rotate) },
+			{ "outwardSpeed", f.outwardSpeed },
+			{ "outwardSpeedRandom", ToJson(f.outwardSpeedRandom) },
+		};
+	}
+	if (s.byDistance.enabled) {
+		sp["byDistance"] = { { "spacing", s.byDistance.spacing }, { "distanceOnly", s.byDistance.distanceOnly } };
+	}
+}
+
+void ReadSpawnFeatures(const json& sp, EmitterSpawnModule& s)
+{
+	if (const json* f = FindObject(sp, "shape")) {
+		s.shape.enabled = true;
+		s.shape.shape = ToSpawnShape(f->value("shape", static_cast<int>(SpawnShape::SphereSurface)));
+		s.shape.radius = f->value("radius", SpawnShapeFeature::kDefaultRadius);
+		s.shape.coneAngle = f->value("coneAngle", SpawnShapeFeature::kDefaultConeAngle);
+		s.shape.rotate = ReadVec3(*f, "rotate", Vec3{});
+		s.shape.outwardSpeed = f->value("outwardSpeed", SpawnShapeFeature::kDefaultOutwardSpeed);
+		s.shape.outwardSpeedRandom = ReadRandom1(*f, "outwardSpeedRandom");
+	}
+	if (const json* d = FindObject(sp, "byDistance")) {
+		s.byDistance.enabled = true;
+		s.byDistance.spacing = d->value("spacing", SpawnByDistanceFeature::kDefaultSpacing);
+		s.byDistance.distanceOnly = d->value("distanceOnly", true);
+	}
+}
+
+void WriteRenderFeatures(json& r, const RenderModule& m)
+{
+	if (m.colorRandom.enabled) {
+		r["colorRandom"] = { { "otherColor", ToJson(m.colorRandom.otherColor) } };
+	}
+}
+
+void ReadRenderFeatures(const json& r, RenderModule& m)
+{
+	if (const json* c = FindObject(r, "colorRandom")) {
+		m.colorRandom.enabled = true;
+		m.colorRandom.otherColor = ReadVec4(*c, "otherColor", m.colorRandom.otherColor);
+	}
+}
+
 MeshShape ToMeshShape(int value)
 {
 	switch (static_cast<MeshShape>(value)) {
@@ -220,6 +279,7 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "useRandomPosition", a.emitterSpawn.useRandomPosition },
 		{ "useLocalSpace", a.emitterSpawn.useLocalSpace },
 	};
+	WriteSpawnFeatures(j["emitterSpawn"], a.emitterSpawn);
 
 	const ParticleSpawnModule& ps = a.particleSpawn;
 	j["particleSpawn"] = {
@@ -257,6 +317,7 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "colorGradient", ToJson(r.colorGradient) },
 		{ "gradientTimeCurve", ToJson(r.gradientTimeCurve) },
 	};
+	WriteRenderFeatures(j["render"], r);
 
 	return j.dump(kJsonIndent);
 }
@@ -289,6 +350,7 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.emitterSpawn.repeat = spSrc.value("repeat", spawnDefault.repeat);
 		a.emitterSpawn.useRandomPosition = spSrc.value("useRandomPosition", spawnDefault.useRandomPosition);
 		a.emitterSpawn.useLocalSpace = spSrc.value("useLocalSpace", spawnDefault.useLocalSpace);
+		ReadSpawnFeatures(spSrc, a.emitterSpawn);
 
 		const ParticleSpawnModule psDefault{};
 		const json* ps = FindObject(j, "particleSpawn");
@@ -324,6 +386,7 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.render.colorCurve = ReadCurve(rSrc, "colorCurve");
 		a.render.colorGradient = ReadGradient(rSrc, "colorGradient");
 		a.render.gradientTimeCurve = ReadCurve(rSrc, "gradientTimeCurve");
+		ReadRenderFeatures(rSrc, a.render);
 
 		out = std::move(a);
 		return true;
