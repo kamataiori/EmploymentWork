@@ -2,15 +2,9 @@
 #include "../Core/Serialization.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
-#include <cstring>
-#include <filesystem>
-#include <system_error>
 
 namespace jparticle::editor {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -28,7 +22,9 @@ constexpr float kPanSpeed = 1.0f;       // ビューポート高さ 1 枚分ド�
 // ----- 時間 -----
 constexpr float kDirtyRefreshInterval = 0.5f;
 constexpr float kStatusDisplayTime = 4.0f;
-constexpr float kMaxPreviewSpeed = 4.0f;
+
+// ----- Undo -----
+constexpr size_t kMaxUndoEntries = 100;
 
 const char* const kSystemPrefix = "S:";
 const char* const kEmitterPrefix = "E:";
@@ -36,20 +32,6 @@ const char* const kEmitterPrefix = "E:";
 const ImGuiWindowFlags kPanelFlags =
 	ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
 	ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings;
-
-// フィルタ文字列を含むか（大文字小文字を区別しない）
-bool MatchesFilter(const std::string& name, const char* filter)
-{
-	if (!filter || filter[0] == '\0') { return true; }
-	std::string a = name;
-	std::string b = filter;
-	auto lower = [](std::string& s) {
-		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	};
-	lower(a);
-	lower(b);
-	return a.find(b) != std::string::npos;
-}
 
 } // namespace
 
@@ -67,6 +49,7 @@ ParticleEditor::ParticleEditor(IEditorHost& host, EditorConfig config)
 	for (const std::string& name : library_.GetSystemNames()) { TakeSnapshot(AssetKind::System, name); }
 
 	world_ = std::make_unique<ParticleWorld>(library_);
+	templates_ = MakeEmitterTemplates(config_.textureDirectory);
 	RefreshTextureList();
 	RefreshDirtyCache();
 }
@@ -94,6 +77,8 @@ void ParticleEditor::Update(float dt)
 		RestartPreview();
 	}
 
+	ApplyEmitterVisibility();
+
 	previewParticleCount_ = 0;
 	world_->ForEachEmitter([this](const EmitterInstance& e, const SystemInstance&) {
 		previewParticleCount_ += e.GetParticles().size();
@@ -113,25 +98,41 @@ void ParticleEditor::DrawUI(const ImVec2& pos, const ImVec2& size)
 	browserRatio_ = std::clamp(browserRatio_, kMinPanelRatio, kMaxPanelRatio);
 	inspectorRatio_ = std::clamp(inspectorRatio_, kMinPanelRatio, kMaxPanelRatio);
 	viewportRatio_ = std::clamp(viewportRatio_, kMinPanelRatio, 1.0f - kMinPanelRatio);
-	bottomRatio_ = std::clamp(bottomRatio_, kMinPanelRatio, kMaxPanelRatio);
 
 	const float leftW = size.x * browserRatio_;
 	const float rightW = size.x * inspectorRatio_;
 	const float centerW = size.x - leftW - rightW;
-	const float bottomH = size.y * bottomRatio_;
-	const float topH = size.y - bottomH;
-	const float viewportH = topH * viewportRatio_;
+	const float viewportH = size.y * viewportRatio_;
+
+	HandleShortcuts();
 
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-	DrawBrowserPanel(pos, ImVec2(leftW, topH));
+	DrawBrowserPanel(pos, ImVec2(leftW, size.y));
 	DrawViewportPanel(ImVec2(pos.x + leftW, pos.y), ImVec2(centerW, viewportH));
-	DrawOverviewPanel(ImVec2(pos.x + leftW, pos.y + viewportH), ImVec2(centerW, topH - viewportH));
+	DrawTimelinePanel(ImVec2(pos.x + leftW, pos.y + viewportH), ImVec2(centerW, size.y - viewportH));
 	DrawInspectorPanel(ImVec2(pos.x + leftW + centerW, pos.y), ImVec2(rightW, size.y));
-	DrawBottomPanel(ImVec2(pos.x, pos.y + topH), ImVec2(leftW + centerW, bottomH));
 	ImGui::PopStyleVar();
 
 	DrawSplitters(pos, size);
 	DrawStatusAndPopups();
+
+	// 編集が確定したら Undo に記録する（毎フレームの最後）
+	TrackUndo();
+}
+
+void ParticleEditor::HandleShortcuts()
+{
+	const ImGuiIO& io = ImGui::GetIO();
+	if (io.WantTextInput || !io.KeyCtrl) { return; }
+	if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+		if (io.KeyShift) { Redo(); } else { Undo(); }
+	}
+	else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+		Redo();
+	}
+	else if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+		SaveAll();
+	}
 }
 
 // ===============================================
@@ -142,7 +143,7 @@ void ParticleEditor::DrawSplitters(const ImVec2& pos, const ImVec2& size)
 	const float leftW = size.x * browserRatio_;
 	const float rightW = size.x * inspectorRatio_;
 	const float centerW = size.x - leftW - rightW;
-	const float topH = size.y * (1.0f - bottomRatio_);
+	const float viewportH = size.y * viewportRatio_;
 
 	struct Splitter {
 		ImVec2 a, b;      // 線分
@@ -151,10 +152,9 @@ void ParticleEditor::DrawSplitters(const ImVec2& pos, const ImVec2& size)
 		float scale;      // マウス移動量 → 比率 の換算（符号込み）
 	};
 	const Splitter splitters[] = {
-		{ { pos.x + leftW, pos.y }, { pos.x + leftW, pos.y + topH }, true, &browserRatio_, 1.0f / size.x },
+		{ { pos.x + leftW, pos.y }, { pos.x + leftW, pos.y + size.y }, true, &browserRatio_, 1.0f / size.x },
 		{ { pos.x + leftW + centerW, pos.y }, { pos.x + leftW + centerW, pos.y + size.y }, true, &inspectorRatio_, -1.0f / size.x },
-		{ { pos.x + leftW, pos.y + topH * viewportRatio_ }, { pos.x + leftW + centerW, pos.y + topH * viewportRatio_ }, false, &viewportRatio_, 1.0f / topH },
-		{ { pos.x, pos.y + topH }, { pos.x + leftW + centerW, pos.y + topH }, false, &bottomRatio_, -1.0f / size.y },
+		{ { pos.x + leftW, pos.y + viewportH }, { pos.x + leftW + centerW, pos.y + viewportH }, false, &viewportRatio_, 1.0f / size.y },
 	};
 
 	const ImGuiIO& io = ImGui::GetIO();
@@ -184,67 +184,6 @@ void ParticleEditor::DrawSplitters(const ImVec2& pos, const ImVec2& size)
 }
 
 // ===============================================
-// 左：アセットブラウザ
-// ===============================================
-void ParticleEditor::DrawBrowserPanel(const ImVec2& pos, const ImVec2& size)
-{
-	ImGui::SetNextWindowPos(pos);
-	ImGui::SetNextWindowSize(size);
-	if (!ImGui::Begin("JP Assets", nullptr, kPanelFlags)) {
-		ImGui::End();
-		return;
-	}
-
-	if (ImGui::Button("+ System")) { CreateSystem(); }
-	ImGui::SameLine();
-	if (ImGui::Button("+ Emitter")) { CreateEmitter(); }
-	if (ImGui::Button("Save All")) { SaveAll(); }
-	ImGui::SameLine();
-	if (ImGui::Button("Reload")) { requestReloadConfirm_ = true; }
-
-	ImGui::SetNextItemWidth(-1.0f);
-	ImGui::InputTextWithHint("##filter", "検索", browserFilter_, sizeof(browserFilter_));
-	ImGui::Separator();
-
-	auto drawList = [this](AssetKind kind, const std::vector<std::string>& names) {
-		for (const std::string& name : names) {
-			if (!MatchesFilter(name, browserFilter_)) { continue; }
-			const std::string key = (kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + name;
-			auto dirty = dirtyCache_.find(key);
-			const bool isDirty = dirty != dirtyCache_.end() && dirty->second;
-			const std::string label = (isDirty ? "* " : "  ") + name + "##" + key;
-			const bool isOpen = openedKind_ == kind && openedName_ == name;
-			if (ImGui::Selectable(label.c_str(), isOpen)) {
-				Open(kind, name);
-			}
-			if (ImGui::BeginPopupContextItem()) {
-				if (ImGui::MenuItem("開く")) { Open(kind, name); }
-				if (ImGui::MenuItem("保存")) {
-					if (kind == AssetKind::System) { SaveSystem(name); } else { SaveEmitter(name); }
-				}
-				if (kind == AssetKind::Emitter && ImGui::MenuItem("複製")) { DuplicateEmitter(name); }
-				if (ImGui::MenuItem("削除...")) {
-					pendingDeleteKind_ = kind;
-					pendingDeleteName_ = name;
-				}
-				ImGui::EndPopup();
-			}
-		}
-	};
-
-	ImGui::BeginChild("AssetList");
-	if (ImGui::CollapsingHeader("Systems", ImGuiTreeNodeFlags_DefaultOpen)) {
-		drawList(AssetKind::System, library_.GetSystemNames());
-	}
-	if (ImGui::CollapsingHeader("Emitters", ImGuiTreeNodeFlags_DefaultOpen)) {
-		drawList(AssetKind::Emitter, library_.GetEmitterNames());
-	}
-	ImGui::EndChild();
-
-	ImGui::End();
-}
-
-// ===============================================
 // 中央上：ビューポート
 // ===============================================
 void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
@@ -252,7 +191,7 @@ void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
 	ImGui::SetNextWindowPos(pos);
 	ImGui::SetNextWindowSize(size);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-	const bool visible = ImGui::Begin("JP Viewport", nullptr, kPanelFlags | ImGuiWindowFlags_NoScrollbar);
+	const bool visible = ImGui::Begin("プレビュー###JPViewport", nullptr, kPanelFlags | ImGuiWindowFlags_NoScrollbar);
 	ImGui::PopStyleVar();
 	if (!visible) {
 		ImGui::End();
@@ -305,123 +244,14 @@ void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
 
 	// ----- 情報オーバーレイ -----
 	char info[256];
-	const char* kindLabel = openedKind_ == AssetKind::System ? "System" : (openedKind_ == AssetKind::Emitter ? "Emitter" : "-");
-	std::snprintf(info, sizeof(info), "%s: %s   particles: %zu%s", kindLabel,
-		openedName_.empty() ? "(none)" : openedName_.c_str(), previewParticleCount_, previewPaused_ ? "   [PAUSED]" : "");
+	std::snprintf(info, sizeof(info), "%s   粒子 %zu 個%s",
+		openedName_.empty() ? "（左からエフェクトを選ぶか「新規エフェクト」で作成）" : openedName_.c_str(),
+		previewParticleCount_, previewPaused_ ? "   [一時停止中]" : "");
 	dl->AddText(ImVec2(imageMin.x + 8.0f, imageMin.y + 6.0f), IM_COL32(255, 255, 255, 220), info);
 	dl->AddText(ImVec2(imageMin.x + 8.0f, imageMax.y - ImGui::GetTextLineHeight() - 6.0f), IM_COL32(200, 200, 200, 160),
-		"LMB: orbit  RMB/MMB: pan  Wheel: zoom");
+		"左ドラッグ: 回転   右ドラッグ: 移動   ホイール: ズーム");
 
 	ImGui::End();
-}
-
-// ===============================================
-// 下：プレビュー設定 / タイムライン / カーブ
-// ===============================================
-void ParticleEditor::DrawBottomPanel(const ImVec2& pos, const ImVec2& size)
-{
-	ImGui::SetNextWindowPos(pos);
-	ImGui::SetNextWindowSize(size);
-	if (!ImGui::Begin("JP Bottom", nullptr, kPanelFlags | ImGuiWindowFlags_NoTitleBar)) {
-		ImGui::End();
-		return;
-	}
-
-	if (ImGui::BeginTabBar("BottomTabs")) {
-		auto tabFlags = [this](BottomTab tab) {
-			return (tabRequestPending_ && requestedTab_ == tab) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-		};
-		if (ImGui::BeginTabItem("Preview", nullptr, tabFlags(BottomTab::Preview))) {
-			DrawPreviewSettings();
-			ImGui::EndTabItem();
-		}
-		if (ImGui::BeginTabItem("Timeline", nullptr, tabFlags(BottomTab::Timeline))) {
-			const SystemAsset* system = openedKind_ == AssetKind::System ? library_.FindSystemMutable(openedName_) : nullptr;
-			if (system) {
-				DrawTimeline(*system);
-			}
-			else {
-				ImGui::TextDisabled("System を開くとタイムラインが表示されます");
-			}
-			ImGui::EndTabItem();
-		}
-		if (ImGui::BeginTabItem("Curve", nullptr, tabFlags(BottomTab::Curve))) {
-			DrawCurveTab();
-			ImGui::EndTabItem();
-		}
-		tabRequestPending_ = false;
-		ImGui::EndTabBar();
-	}
-	ImGui::End();
-}
-
-void ParticleEditor::DrawPreviewSettings()
-{
-	if (ImGui::Button(previewPaused_ ? "Resume" : "Pause")) { previewPaused_ = !previewPaused_; }
-	ImGui::SameLine();
-	if (ImGui::Button("Restart")) { RestartPreview(); }
-	ImGui::SameLine();
-	if (ImGui::Button("Clear")) { world_->Clear(); }
-	ImGui::SameLine();
-	ImGui::Checkbox("自動リプレイ", &autoReplay_);
-	ImGui::SameLine();
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
-	ImGui::DragFloat("待ち(秒)", &replayDelay_, 0.05f, 0.0f, 10.0f, "%.2f");
-
-	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-	ImGui::SliderFloat("再生速度", &previewSpeed_, 0.0f, kMaxPreviewSpeed, "x%.2f");
-	ImGui::Text("instances: %zu   particles: %zu", world_->GetInstanceCount(), previewParticleCount_);
-
-	ImGui::SeparatorText("発生位置（プレビュー用）");
-	bool moved = false;
-	moved |= ImGui::DragFloat3("位置", &previewTransform_.translate.x, 0.1f);
-	moved |= ImGui::DragFloat3("回転", &previewTransform_.rotate.x, 0.01f);
-	moved |= ImGui::DragFloat3("スケール", &previewTransform_.scale.x, 0.01f, 0.0f, 100.0f);
-	if (moved) {
-		if (SystemInstance* instance = world_->Find(previewHandle_)) {
-			instance->SetTransform(previewTransform_);
-		}
-	}
-
-	ImGui::SeparatorText("カメラ");
-	ImGui::DragFloat3("注視点", &camera_.target.x, 0.1f);
-	ImGui::DragFloat("距離", &camera_.distance, 0.1f, EditorCamera::kMinDistance, EditorCamera::kMaxDistance);
-	ImGui::DragFloat("ヨー", &camera_.yaw, 0.01f);
-	ImGui::DragFloat("ピッチ", &camera_.pitch, 0.01f, -EditorCamera::kPitchLimit, EditorCamera::kPitchLimit);
-	if (ImGui::Button("カメラをリセット")) { camera_.Reset(); }
-}
-
-void ParticleEditor::DrawCurveTab()
-{
-	Curve1D* curve = FindCurveTarget();
-	if (!curve) {
-		ImGui::TextDisabled("Inspector の「カーブで編集...」ボタンで編集するカーブを選んでください");
-		return;
-	}
-
-	const char* title = "";
-	CurveEditor::Range range;
-	switch (curveTarget_.kind) {
-	case CurveTarget::Kind::Scale:
-		title = "Scale Over Life";
-		break;
-	case CurveTarget::Kind::ColorIntensity:
-		title = "Color Intensity / Alpha Over Life";
-		break;
-	case CurveTarget::Kind::GradientTime:
-		title = "Gradient Time (Age -> Gradient t)";
-		range.maxValue = 1.0f;
-		break;
-	default:
-		break;
-	}
-	ImGui::Text("%s  [%s]", title, curveTarget_.emitterName.c_str());
-	ImGui::SameLine();
-	if (ImGui::SmallButton("閉じる")) {
-		curveTarget_ = {};
-		return;
-	}
-	curveEditor_.Draw("CurveEditor", *curve, range);
 }
 
 // ===============================================
@@ -442,14 +272,16 @@ void ParticleEditor::DrawStatusAndPopups()
 		ImGui::End();
 	}
 
+	DrawNewEffectPopup();
+
 	// 再読み込み確認
 	if (requestReloadConfirm_) {
-		ImGui::OpenPopup("JP Reload");
+		ImGui::OpenPopup("ファイルから読み直す###JPReload");
 		requestReloadConfirm_ = false;
 	}
-	if (ImGui::BeginPopupModal("JP Reload", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+	if (ImGui::BeginPopupModal("ファイルから読み直す###JPReload", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		ImGui::TextUnformatted("ファイルから全アセットを読み込み直します。\n未保存の変更と、保存していない新規アセットは破棄されます。");
-		if (ImGui::Button("再読み込み")) {
+		if (ImGui::Button("読み直す")) {
 			ReloadAll();
 			ImGui::CloseCurrentPopup();
 		}
@@ -459,15 +291,16 @@ void ParticleEditor::DrawStatusAndPopups()
 	}
 
 	// 削除確認
-	if (!pendingDeleteName_.empty() && !ImGui::IsPopupOpen("JP Delete")) {
-		ImGui::OpenPopup("JP Delete");
+	const char* deletePopup = "削除の確認###JPDelete";
+	if (!pendingDeleteName_.empty() && !ImGui::IsPopupOpen(deletePopup)) {
+		ImGui::OpenPopup(deletePopup);
 	}
-	if (ImGui::BeginPopupModal("JP Delete", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+	if (ImGui::BeginPopupModal(deletePopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		const bool isEmitter = pendingDeleteKind_ == AssetKind::Emitter;
 		const std::vector<std::string> users = isEmitter ? SystemsUsingEmitter(pendingDeleteName_) : std::vector<std::string>{};
-		ImGui::Text("%s \"%s\" を削除します。JSON ファイルも削除されます。", isEmitter ? "Emitter" : "System", pendingDeleteName_.c_str());
+		ImGui::Text("%s \"%s\" を削除します。JSON ファイルも削除されます。", isEmitter ? "Emitter" : "エフェクト", pendingDeleteName_.c_str());
 		if (!users.empty()) {
-			ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "次の System が使用中のため削除できません：");
+			ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "次のエフェクトが使用中のため削除できません：");
 			for (const std::string& u : users) { ImGui::BulletText("%s", u.c_str()); }
 		}
 		ImGui::BeginDisabled(!users.empty());
@@ -486,22 +319,32 @@ void ParticleEditor::DrawStatusAndPopups()
 	}
 }
 
+void ParticleEditor::DrawPreviewSettingsPopup()
+{
+	if (!ImGui::BeginPopup("JPPreviewSettings")) { return; }
+
+	ImGui::SeparatorText("発生位置（プレビュー用）");
+	bool moved = false;
+	moved |= ImGui::DragFloat3("位置", &previewTransform_.translate.x, 0.1f);
+	moved |= ImGui::DragFloat3("回転", &previewTransform_.rotate.x, 0.01f);
+	if (moved) {
+		if (SystemInstance* instance = world_->Find(previewHandle_)) {
+			instance->SetTransform(previewTransform_);
+		}
+	}
+	ImGui::SeparatorText("繰り返し");
+	ImGui::Checkbox("終わったら最初から再生", &autoReplay_);
+	ImGui::DragFloat("再生までの待ち (秒)", &replayDelay_, 0.05f, 0.0f, 10.0f, "%.2f");
+	ImGui::SeparatorText("カメラ");
+	ImGui::DragFloat3("注視点", &camera_.target.x, 0.1f);
+	ImGui::DragFloat("距離", &camera_.distance, 0.1f, EditorCamera::kMinDistance, EditorCamera::kMaxDistance);
+	if (ImGui::Button("カメラを初期位置に戻す")) { camera_.Reset(); }
+	ImGui::EndPopup();
+}
+
 // ===============================================
 // 開く・選択・プレビュー
 // ===============================================
-void ParticleEditor::Open(AssetKind kind, const std::string& name)
-{
-	openedKind_ = kind;
-	openedName_ = name;
-	selectedKind_ = kind;
-	selectedName_ = name;
-	if (kind == AssetKind::System) {
-		requestedTab_ = BottomTab::Timeline;
-		tabRequestPending_ = true;
-	}
-	RestartPreview();
-}
-
 bool ParticleEditor::OpenSystem(const std::string& name)
 {
 	if (!library_.FindSystem(name)) { return false; }
@@ -516,11 +359,41 @@ bool ParticleEditor::OpenEmitter(const std::string& name)
 	return true;
 }
 
-void ParticleEditor::SelectEmitter(const std::string& name, Module module)
+void ParticleEditor::Open(AssetKind kind, const std::string& name)
 {
+	const bool changed = kind != openedKind_ || name != openedName_;
+	openedKind_ = kind;
+	openedName_ = name;
+	if (changed) {
+		hiddenEmitters_.clear();
+		soloEmitter_.clear();
+		expandedCurve_.clear();
+	}
+	if (kind == AssetKind::System) {
+		SelectSystemRoot();
+	}
+	else {
+		selectedKind_ = kind;
+		selectedName_ = name;
+		selectedSlot_ = -1;
+	}
+	RestartPreview();
+}
+
+void ParticleEditor::SelectSystemRoot()
+{
+	selectedKind_ = AssetKind::System;
+	selectedName_ = openedName_;
+	selectedSlot_ = -1;
+}
+
+void ParticleEditor::SelectSlot(int slotIndex)
+{
+	SystemAsset* system = OpenedSystem();
+	if (!system || slotIndex < 0 || slotIndex >= static_cast<int>(system->emitters.size())) { return; }
 	selectedKind_ = AssetKind::Emitter;
-	selectedName_ = name;
-	selectedModule_ = module;
+	selectedName_ = system->emitters[slotIndex].emitterName;
+	selectedSlot_ = slotIndex;
 }
 
 void ParticleEditor::RestartPreview()
@@ -534,335 +407,122 @@ void ParticleEditor::RestartPreview()
 	else if (openedKind_ == AssetKind::Emitter) {
 		previewHandle_ = world_->PlayEmitter(openedName_, previewTransform_);
 	}
+	ApplyEmitterVisibility();
 }
 
-void ParticleEditor::OpenCurve(const std::string& emitterName, CurveTarget::Kind kind)
+bool ParticleEditor::IsEmitterShown(const std::string& emitterName) const
 {
-	curveTarget_.emitterName = emitterName;
-	curveTarget_.kind = kind;
-	curveEditor_.ResetInteraction();
-	requestedTab_ = BottomTab::Curve;
-	tabRequestPending_ = true;
+	if (!soloEmitter_.empty()) { return emitterName == soloEmitter_; }
+	return hiddenEmitters_.count(emitterName) == 0;
 }
 
-Curve1D* ParticleEditor::FindCurveTarget()
+void ParticleEditor::ApplyEmitterVisibility()
 {
-	EmitterAsset* emitter = library_.FindEmitterMutable(curveTarget_.emitterName);
-	if (!emitter) { return nullptr; }
-	switch (curveTarget_.kind) {
-	case CurveTarget::Kind::Scale: return &emitter->particleUpdate.scaleCurve;
-	case CurveTarget::Kind::ColorIntensity: return &emitter->render.colorCurve;
-	case CurveTarget::Kind::GradientTime: return &emitter->render.gradientTimeCurve;
-	default: return nullptr;
+	SystemInstance* instance = world_->Find(previewHandle_);
+	if (!instance) { return; }
+	for (size_t i = 0; i < instance->GetEmitterCount(); ++i) {
+		EmitterInstance& emitter = instance->GetEmitter(i);
+		const EmitterAsset* asset = emitter.GetAsset();
+		emitter.SetVisible(asset ? IsEmitterShown(asset->name) : true);
 	}
 }
 
 // ===============================================
-// アセット操作
+// Undo / Redo
+// 「操作中でないフレーム」の状態を基準として覚えておき、基準から変わっていたら
+// その前後を1回の編集として記録する。ドラッグ中は記録しないので、1回のドラッグ＝1回の Undo。
 // ===============================================
-std::string ParticleEditor::MakeUniqueEmitterName(const std::string& base) const
+std::string ParticleEditor::Serialize(AssetKind kind, const std::string& name) const
 {
-	if (!library_.FindEmitter(base)) { return base; }
-	for (int i = 1;; ++i) {
-		const std::string name = base + "_" + std::to_string(i);
-		if (!library_.FindEmitter(name)) { return name; }
-	}
-}
-
-std::string ParticleEditor::MakeUniqueSystemName(const std::string& base) const
-{
-	if (!library_.FindSystem(base)) { return base; }
-	for (int i = 1;; ++i) {
-		const std::string name = base + "_" + std::to_string(i);
-		if (!library_.FindSystem(name)) { return name; }
-	}
-}
-
-std::vector<std::string> ParticleEditor::SystemsUsingEmitter(const std::string& emitterName) const
-{
-	std::vector<std::string> result;
-	for (const std::string& name : library_.GetSystemNames()) {
-		const auto system = library_.FindSystem(name);
-		for (const EmitterSlot& slot : system->emitters) {
-			if (slot.emitterName == emitterName) {
-				result.push_back(name);
-				break;
-			}
-		}
-	}
-	return result;
-}
-
-void ParticleEditor::CreateEmitter()
-{
-	EmitterAsset asset;
-	asset.name = MakeUniqueEmitterName("NE_New");
-	library_.AddEmitter(asset);
-	Open(AssetKind::Emitter, asset.name);
-	SetStatus("Emitter を作成しました（未保存）: " + asset.name);
-}
-
-void ParticleEditor::CreateSystem()
-{
-	SystemAsset asset;
-	asset.name = MakeUniqueSystemName("NS_New");
-	library_.AddSystem(asset);
-	Open(AssetKind::System, asset.name);
-	SetStatus("System を作成しました（未保存）: " + asset.name);
-}
-
-void ParticleEditor::DuplicateEmitter(const std::string& name)
-{
-	const auto source = library_.FindEmitter(name);
-	if (!source) { return; }
-	EmitterAsset copy = *source;
-	copy.name = MakeUniqueEmitterName(name + "_Copy");
-	library_.AddEmitter(copy);
-	Open(AssetKind::Emitter, copy.name);
-	SetStatus("複製しました（未保存）: " + copy.name);
-}
-
-bool ParticleEditor::RenameEmitter(const std::string& oldName, const std::string& newName)
-{
-	if (newName.empty() || newName == oldName) { return false; }
-	if (library_.FindEmitter(newName)) {
-		SetStatus("同じ名前の Emitter が既にあります: " + newName);
-		return false;
-	}
-
-	std::error_code ec;
-	const fs::path oldPath = library_.EmitterPath(oldName);
-	const bool hadFile = fs::exists(oldPath, ec);
-
-	if (!library_.RenameEmitter(oldName, newName)) { return false; }
-
-	// ファイル名とJSON内の名前を揃えるため、保存済みだったものは新しい名前で保存し直して旧ファイルを消す
-	// （名前変更は現在の内容の保存も兼ねる）
-	ForgetSnapshot(AssetKind::Emitter, oldName);
-	if (hadFile && SaveEmitter(newName)) {
-		fs::remove(oldPath, ec);
-	}
-
-	// 参照している System の名前も書き換わったので保存し直す
-	for (const std::string& systemName : SystemsUsingEmitter(newName)) {
-		if (fs::exists(library_.SystemPath(systemName), ec)) {
-			SaveSystem(systemName);
-		}
-	}
-
-	if (openedKind_ == AssetKind::Emitter && openedName_ == oldName) { openedName_ = newName; }
-	if (selectedKind_ == AssetKind::Emitter && selectedName_ == oldName) { selectedName_ = newName; }
-	if (curveTarget_.emitterName == oldName) { curveTarget_.emitterName = newName; }
-	SetStatus("名前を変更しました: " + oldName + " -> " + newName);
-	return true;
-}
-
-bool ParticleEditor::RenameSystem(const std::string& oldName, const std::string& newName)
-{
-	if (newName.empty() || newName == oldName) { return false; }
-	if (library_.FindSystem(newName)) {
-		SetStatus("同じ名前の System が既にあります: " + newName);
-		return false;
-	}
-
-	std::error_code ec;
-	const fs::path oldPath = library_.SystemPath(oldName);
-	const bool hadFile = fs::exists(oldPath, ec);
-
-	if (!library_.RenameSystem(oldName, newName)) { return false; }
-
-	// Emitter と同じく、保存済みだったものは新しい名前で保存し直して旧ファイルを消す
-	ForgetSnapshot(AssetKind::System, oldName);
-	if (hadFile && SaveSystem(newName)) {
-		fs::remove(oldPath, ec);
-	}
-
-	if (openedKind_ == AssetKind::System && openedName_ == oldName) { openedName_ = newName; }
-	if (selectedKind_ == AssetKind::System && selectedName_ == oldName) { selectedName_ = newName; }
-	SetStatus("名前を変更しました: " + oldName + " -> " + newName);
-	return true;
-}
-
-void ParticleEditor::DeleteEmitter(const std::string& name)
-{
-	if (!SystemsUsingEmitter(name).empty()) { return; }
-	std::error_code ec;
-	fs::remove(library_.EmitterPath(name), ec);
-	library_.RemoveEmitter(name);
-	ForgetSnapshot(AssetKind::Emitter, name);
-
-	if (openedKind_ == AssetKind::Emitter && openedName_ == name) {
-		openedKind_ = AssetKind::None;
-		openedName_.clear();
-		world_->Clear();
-	}
-	if (selectedKind_ == AssetKind::Emitter && selectedName_ == name) {
-		selectedKind_ = AssetKind::None;
-		selectedName_.clear();
-	}
-	if (curveTarget_.emitterName == name) { curveTarget_ = {}; }
-	SetStatus("削除しました: " + name);
-}
-
-void ParticleEditor::DeleteSystem(const std::string& name)
-{
-	std::error_code ec;
-	fs::remove(library_.SystemPath(name), ec);
-	library_.RemoveSystem(name);
-	ForgetSnapshot(AssetKind::System, name);
-
-	if (openedKind_ == AssetKind::System && openedName_ == name) {
-		openedKind_ = AssetKind::None;
-		openedName_.clear();
-		world_->Clear();
-	}
-	if (selectedKind_ == AssetKind::System && selectedName_ == name) {
-		selectedKind_ = AssetKind::None;
-		selectedName_.clear();
-	}
-	SetStatus("削除しました: " + name);
-}
-
-bool ParticleEditor::SaveEmitter(const std::string& name)
-{
-	if (!library_.SaveEmitter(name)) {
-		SetStatus("保存に失敗しました: " + name);
-		return false;
-	}
-	TakeSnapshot(AssetKind::Emitter, name);
-	SetStatus("保存しました: " + library_.EmitterPath(name).generic_string());
-	return true;
-}
-
-bool ParticleEditor::SaveSystem(const std::string& name)
-{
-	if (!library_.SaveSystem(name)) {
-		SetStatus("保存に失敗しました: " + name);
-		return false;
-	}
-	TakeSnapshot(AssetKind::System, name);
-	SetStatus("保存しました: " + library_.SystemPath(name).generic_string());
-	return true;
-}
-
-void ParticleEditor::SaveAll()
-{
-	int saved = 0;
-	for (const std::string& name : library_.GetEmitterNames()) {
-		if (IsDirty(AssetKind::Emitter, name) && SaveEmitter(name)) { ++saved; }
-	}
-	for (const std::string& name : library_.GetSystemNames()) {
-		if (IsDirty(AssetKind::System, name) && SaveSystem(name)) { ++saved; }
-	}
-	RefreshDirtyCache();
-	SetStatus(std::to_string(saved) + " 件保存しました");
-}
-
-void ParticleEditor::ReloadAll()
-{
-	world_->Clear();
-
-	// ファイルの無い（未保存の新規）アセットを取り除く
-	std::error_code ec;
-	for (const std::string& name : library_.GetEmitterNames()) {
-		if (!fs::exists(library_.EmitterPath(name), ec)) { library_.RemoveEmitter(name); }
-	}
-	for (const std::string& name : library_.GetSystemNames()) {
-		if (!fs::exists(library_.SystemPath(name), ec)) { library_.RemoveSystem(name); }
-	}
-
-	library_.LoadAll();
-	savedSnapshots_.clear();
-	for (const std::string& name : library_.GetEmitterNames()) { TakeSnapshot(AssetKind::Emitter, name); }
-	for (const std::string& name : library_.GetSystemNames()) { TakeSnapshot(AssetKind::System, name); }
-	RefreshDirtyCache();
-	RefreshTextureList();
-
-	// 開いていたものが消えていたら閉じる
-	const bool stillExists = (openedKind_ == AssetKind::System && library_.FindSystem(openedName_))
-		|| (openedKind_ == AssetKind::Emitter && library_.FindEmitter(openedName_));
-	if (!stillExists) {
-		openedKind_ = AssetKind::None;
-		openedName_.clear();
-	}
-	RestartPreview();
-	SetStatus("再読み込みしました");
-}
-
-// ===============================================
-// 未保存チェック
-// ===============================================
-void ParticleEditor::TakeSnapshot(AssetKind kind, const std::string& name)
-{
-	if (kind == AssetKind::Emitter) {
-		if (const auto asset = library_.FindEmitter(name)) {
-			savedSnapshots_[kEmitterPrefix + name] = SerializeEmitter(*asset);
-		}
-	}
-	else if (kind == AssetKind::System) {
-		if (const auto asset = library_.FindSystem(name)) {
-			savedSnapshots_[kSystemPrefix + name] = SerializeSystem(*asset);
-		}
-	}
-}
-
-void ParticleEditor::ForgetSnapshot(AssetKind kind, const std::string& name)
-{
-	savedSnapshots_.erase((kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + name);
-}
-
-bool ParticleEditor::IsDirty(AssetKind kind, const std::string& name) const
-{
-	const std::string key = (kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + name;
-	auto it = savedSnapshots_.find(key);
-	if (it == savedSnapshots_.end()) { return true; } // 一度も保存していない
 	if (kind == AssetKind::Emitter) {
 		const auto asset = library_.FindEmitter(name);
-		return !asset || SerializeEmitter(*asset) != it->second;
+		return asset ? SerializeEmitter(*asset) : std::string();
 	}
 	const auto asset = library_.FindSystem(name);
-	return !asset || SerializeSystem(*asset) != it->second;
+	return asset ? SerializeSystem(*asset) : std::string();
 }
 
-void ParticleEditor::RefreshDirtyCache()
+void ParticleEditor::Restore(AssetKind kind, const std::string& name, const std::string& text)
 {
-	dirtyCache_.clear();
-	for (const std::string& name : library_.GetEmitterNames()) {
-		dirtyCache_[kEmitterPrefix + name] = IsDirty(AssetKind::Emitter, name);
+	if (kind == AssetKind::Emitter) {
+		EmitterAsset asset;
+		if (DeserializeEmitter(text, asset) && asset.name == name) { library_.AddEmitter(asset); }
 	}
-	for (const std::string& name : library_.GetSystemNames()) {
-		dirtyCache_[kSystemPrefix + name] = IsDirty(AssetKind::System, name);
+	else {
+		SystemAsset asset;
+		if (DeserializeSystem(text, asset) && asset.name == name) { library_.AddSystem(asset); }
 	}
 }
 
-bool ParticleEditor::HasUnsavedChanges() const
+void ParticleEditor::TrackUndo()
 {
-	for (const std::string& name : library_.GetEmitterNames()) {
-		if (IsDirty(AssetKind::Emitter, name)) { return true; }
-	}
-	for (const std::string& name : library_.GetSystemNames()) {
-		if (IsDirty(AssetKind::System, name)) { return true; }
-	}
-	return false;
-}
+	if (ImGui::IsAnyItemActive()) { return; }
 
-// ===============================================
-// その他
-// ===============================================
-void ParticleEditor::RefreshTextureList()
-{
-	textureFiles_.clear();
-	std::error_code ec;
-	if (!fs::is_directory(config_.textureDirectory, ec)) { return; }
-	for (const fs::directory_entry& entry : fs::directory_iterator(config_.textureDirectory, ec)) {
-		if (!entry.is_regular_file()) { continue; }
-		std::string ext = entry.path().extension().string();
-		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".dds") {
-			textureFiles_.push_back(entry.path().filename().string());
+	// 記録の対象：開いているもの（System ならその中の Emitter 全部）と、右で選んでいるもの
+	std::vector<std::pair<AssetKind, std::string>> tracked;
+	if (openedKind_ != AssetKind::None) { tracked.emplace_back(openedKind_, openedName_); }
+	if (const SystemAsset* system = OpenedSystem()) {
+		for (const EmitterSlot& slot : system->emitters) { tracked.emplace_back(AssetKind::Emitter, slot.emitterName); }
+	}
+	if (selectedKind_ != AssetKind::None) { tracked.emplace_back(selectedKind_, selectedName_); }
+
+	UndoEntry entry;
+	for (const auto& [kind, name] : tracked) {
+		const std::string key = (kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + name;
+		const std::string current = Serialize(kind, name);
+		if (current.empty()) { continue; }
+		auto it = undoBaseline_.find(key);
+		if (it != undoBaseline_.end() && it->second != current) {
+			const bool already = std::any_of(entry.begin(), entry.end(),
+				[&](const AssetChange& c) { return c.kind == kind && c.name == name; });
+			if (!already) { entry.push_back({ kind, name, it->second, current }); }
 		}
+		undoBaseline_[key] = current;
 	}
-	std::sort(textureFiles_.begin(), textureFiles_.end());
+	if (!entry.empty()) {
+		undoStack_.push_back(std::move(entry));
+		if (undoStack_.size() > kMaxUndoEntries) { undoStack_.erase(undoStack_.begin()); }
+		redoStack_.clear();
+	}
+}
+
+void ParticleEditor::Undo()
+{
+	if (undoStack_.empty()) {
+		SetStatus("元に戻せる操作はありません");
+		return;
+	}
+	UndoEntry entry = std::move(undoStack_.back());
+	undoStack_.pop_back();
+	for (const AssetChange& c : entry) {
+		Restore(c.kind, c.name, c.before);
+		undoBaseline_[(c.kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + c.name] = c.before;
+		if (c.kind == AssetKind::System) { pendingRestart_ = true; }
+	}
+	redoStack_.push_back(std::move(entry));
+	SetStatus("元に戻しました");
+}
+
+void ParticleEditor::Redo()
+{
+	if (redoStack_.empty()) {
+		SetStatus("やり直せる操作はありません");
+		return;
+	}
+	UndoEntry entry = std::move(redoStack_.back());
+	redoStack_.pop_back();
+	for (const AssetChange& c : entry) {
+		Restore(c.kind, c.name, c.after);
+		undoBaseline_[(c.kind == AssetKind::System ? kSystemPrefix : kEmitterPrefix) + c.name] = c.after;
+		if (c.kind == AssetKind::System) { pendingRestart_ = true; }
+	}
+	undoStack_.push_back(std::move(entry));
+	SetStatus("やり直しました");
+}
+
+void ParticleEditor::ResetUndoBaseline()
+{
+	undoBaseline_.clear();
 }
 
 void ParticleEditor::SetStatus(const std::string& message)

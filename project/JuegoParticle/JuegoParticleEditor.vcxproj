@@ -77,12 +77,17 @@
   <ItemGroup>
     <ClInclude Include="Editor\CurveEditor.h" />
     <ClInclude Include="Editor\EditorCamera.h" />
+    <ClInclude Include="Editor\EmitterFeatures.h" />
+    <ClInclude Include="Editor\EmitterTemplates.h" />
     <ClInclude Include="Editor\IEditorHost.h" />
     <ClInclude Include="Editor\ParticleEditor.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Editor\CurveEditor.cpp" />
+    <ClCompile Include="Editor\EmitterFeatures.cpp" />
+    <ClCompile Include="Editor\EmitterTemplates.cpp" />
     <ClCompile Include="Editor\ParticleEditor.cpp" />
+    <ClCompile Include="Editor\ParticleEditorAssets.cpp" />
     <ClCompile Include="Editor\ParticleEditorPanels.cpp" />
   </ItemGroup>
   <ItemGroup>

@@ -1,6 +1,8 @@
 #include "EmitterInstance.h"
+#include "CurlNoise.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace jparticle {
 
@@ -9,11 +11,14 @@ namespace {
 constexpr float kGravity = -9.81f;
 // useRandomPosition 時の各軸のばらつき幅（±）
 constexpr float kRandomPositionExtent = 1.0f;
+// カールノイズの模様を時間で流す向き（軸ごとに速さを変えて、同じ模様の繰り返しに見えないようにする）
+constexpr Vec3 kNoiseScrollDirection{ 1.0f, 0.7f, 1.3f };
 } // namespace
 
 EmitterInstance::EmitterInstance(std::shared_ptr<const EmitterAsset> asset, uint32_t seed)
 	: asset_(std::move(asset))
 	, random_(seed)
+	, noiseSeed_(random_.NextSeed())
 {
 }
 
@@ -32,11 +37,13 @@ void EmitterInstance::Reset()
 {
 	particles_.clear();
 	emitTimer_ = 0.0f;
+	time_ = 0.0f;
 }
 
 void EmitterInstance::Update(float dt)
 {
 	if (!asset_) { return; }
+	time_ += dt;
 	UpdateSpawn(dt);
 	UpdateParticles(dt);
 }
@@ -105,7 +112,7 @@ Particle EmitterInstance::MakeParticle()
 	p.scaleSpeed = random_.Pick(update.scaleRandom, update.scaleSpeed);
 
 	p.life = 0.0f;
-	p.maxLife = update.lifeTime;
+	p.maxLife = random_.Pick(update.lifeTimeRandom, update.lifeTime);
 	p.active = true;
 	return p;
 }
@@ -125,10 +132,25 @@ void EmitterInstance::UpdateParticles(float dt)
 		}
 		const float age = p.NormalizedAge();
 
-		// 移動
-		p.position += p.velocity * dt;
+		// 移動（位置は今の速度で進め、その後で速度に力を加える：旧実装と同じ順）
+		Vec3 flow{};
+		const CurlNoiseFeature& curl = update.curlNoise;
+		if (curl.enabled) {
+			const Vec3 samplePos = p.position * curl.frequency + kNoiseScrollDirection * (time_ * curl.scrollSpeed);
+			const Vec3 c = CurlNoise(samplePos, noiseSeed_) * (curl.strength * curl.strengthCurve.Evaluate(age));
+			if (curl.asForce) {
+				p.velocity += c * dt;
+			}
+			else {
+				flow = c;
+			}
+		}
+		p.position += (p.velocity + flow) * dt;
 		if (update.useGravity) {
 			p.velocity.y += kGravity * dt;
+		}
+		if (update.drag.enabled) {
+			p.velocity = p.velocity * std::exp(-update.drag.strength * dt);
 		}
 
 		// 回転・スケール

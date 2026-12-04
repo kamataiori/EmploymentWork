@@ -407,7 +407,7 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 
 	world.ForEachEmitter([&](const EmitterInstance& emitter, const SystemInstance&) {
 		const EmitterAsset* asset = emitter.GetAsset();
-		if (!asset || emitter.GetParticles().empty()) { return; }
+		if (!asset || emitter.GetParticles().empty() || !emitter.IsVisible()) { return; }
 
 		Batch* batch = GetOrCreateBatch(asset->emitterSettings);
 		if (!batch) { return; }

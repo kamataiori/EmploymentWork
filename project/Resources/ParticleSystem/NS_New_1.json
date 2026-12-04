@@ -1,0 +1,52 @@
+{
+    "duration": 0.0,
+    "emitters": [
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_New_1",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Sparks",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Aura",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Shockwave",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Fountain",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Basic",
+            "startTime": 0.0
+        }
+    ],
+    "loop": false,
+    "name": "NS_New_1",
+    "presets": [
+        "NE_New_1",
+        "NE_Sparks",
+        "NE_Aura",
+        "NE_Shockwave",
+        "NE_Fountain",
+        "NE_Basic"
+    ],
+    "version": 1
+}

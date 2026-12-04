@@ -35,6 +35,11 @@ json ToJson(const RandomRange3& r)
 	};
 }
 
+json ToJson(const RandomRange1& r)
+{
+	return { { "useRandom", r.useRandom }, { "min", r.minValue }, { "max", r.maxValue } };
+}
+
 json ToJson(const Curve1D& c)
 {
 	json keys = json::array();
@@ -87,6 +92,17 @@ RandomRange3 ReadRandom(const json& j, const char* key)
 	return r;
 }
 
+RandomRange1 ReadRandom1(const json& j, const char* key)
+{
+	RandomRange1 r{};
+	const json* obj = FindObject(j, key);
+	if (!obj) { return r; }
+	r.useRandom = obj->value("useRandom", false);
+	r.minValue = obj->value("min", r.minValue);
+	r.maxValue = obj->value("max", r.maxValue);
+	return r;
+}
+
 Curve1D ReadCurve(const json& j, const char* key)
 {
 	Curve1D c{};
@@ -120,6 +136,40 @@ ColorGradient ReadGradient(const json& j, const char* key)
 		}
 	}
 	return g;
+}
+
+// ----- 追加機能（付けているときだけ書き出す。無ければ既定値＝外した状態） -----
+void WriteFeatures(json& pu, const ParticleUpdateModule& u)
+{
+	if (u.drag.enabled) {
+		pu["drag"] = { { "strength", u.drag.strength } };
+	}
+	if (u.curlNoise.enabled) {
+		const CurlNoiseFeature& c = u.curlNoise;
+		pu["curlNoise"] = {
+			{ "strength", c.strength },
+			{ "frequency", c.frequency },
+			{ "scrollSpeed", c.scrollSpeed },
+			{ "asForce", c.asForce },
+			{ "strengthCurve", ToJson(c.strengthCurve) },
+		};
+	}
+}
+
+void ReadFeatures(const json& pu, ParticleUpdateModule& u)
+{
+	if (const json* d = FindObject(pu, "drag")) {
+		u.drag.enabled = true;
+		u.drag.strength = d->value("strength", DragFeature::kDefaultStrength);
+	}
+	if (const json* c = FindObject(pu, "curlNoise")) {
+		u.curlNoise.enabled = true;
+		u.curlNoise.strength = c->value("strength", CurlNoiseFeature::kDefaultStrength);
+		u.curlNoise.frequency = c->value("frequency", CurlNoiseFeature::kDefaultFrequency);
+		u.curlNoise.scrollSpeed = c->value("scrollSpeed", CurlNoiseFeature::kDefaultScrollSpeed);
+		u.curlNoise.asForce = c->value("asForce", false);
+		u.curlNoise.strengthCurve = ReadCurve(*c, "strengthCurve");
+	}
 }
 
 MeshShape ToMeshShape(int value)
@@ -193,6 +243,10 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "useGravity", pu.useGravity },
 		{ "scaleCurve", ToJson(pu.scaleCurve) },
 	};
+	if (pu.lifeTimeRandom.useRandom) {
+		j["particleUpdate"]["lifeTimeRandom"] = ToJson(pu.lifeTimeRandom);
+	}
+	WriteFeatures(j["particleUpdate"], pu);
 
 	const RenderModule& r = a.render;
 	j["render"] = {
@@ -258,6 +312,8 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.particleUpdate.scaleRandom = ReadRandom(puSrc, "scaleRandom");
 		a.particleUpdate.useGravity = puSrc.value("useGravity", puDefault.useGravity);
 		a.particleUpdate.scaleCurve = ReadCurve(puSrc, "scaleCurve");
+		a.particleUpdate.lifeTimeRandom = ReadRandom1(puSrc, "lifeTimeRandom");
+		ReadFeatures(puSrc, a.particleUpdate);
 
 		const RenderModule rDefault{};
 		const json* r = FindObject(j, "render");

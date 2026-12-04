@@ -40,6 +40,40 @@ struct RandomRange3 {
 	Vec3 maxValue{};
 };
 
+struct RandomRange1 {
+	bool useRandom = false;
+	float minValue = 0.0f;
+	float maxValue = 0.0f;
+};
+
+// ===============================================
+// 追加機能（エディタの「+ 機能を追加」で付け外しするもの）
+// ・enabled == false のときは何もしない（JSON にも書き出さない）
+// ・既定値は「付けた直後にそれらしく効く」値にしてある
+// ===============================================
+
+// 空気抵抗：速度が毎秒 exp(-strength) 倍に減っていく
+struct DragFeature {
+	static constexpr float kDefaultStrength = 2.0f;
+
+	bool  enabled = false;
+	float strength = kDefaultStrength; // 1/秒
+};
+
+// カールノイズ：渦を巻く流れに乗せる（発散しないので粒子が1点に集まらない）
+struct CurlNoiseFeature {
+	static constexpr float kDefaultStrength = 1.5f;
+	static constexpr float kDefaultFrequency = 0.6f;
+	static constexpr float kDefaultScrollSpeed = 0.3f;
+
+	bool  enabled = false;
+	float strength = kDefaultStrength;       // 流れの速さ（m/秒）。asForce のときは加速度（m/秒^2）
+	float frequency = kDefaultFrequency;     // 細かさ（1m あたりの渦の数の目安）
+	float scrollSpeed = kDefaultScrollSpeed; // 渦の模様が時間で変わる速さ
+	bool  asForce = false;                   // false: 流れに乗る（位置に足す） / true: 速度に足していく
+	Curve1D strengthCurve;                   // NormalizedAge に対する強さの倍率
+};
+
 // ===============================================
 // 各モジュール（Niagara のモジュール相当）
 // ===============================================
@@ -75,6 +109,7 @@ struct ParticleSpawnModule {
 // --- Particle Update ---
 struct ParticleUpdateModule {
 	float lifeTime = 1.0f;
+	RandomRange1 lifeTimeRandom;
 	Vec3 velocity{};
 	RandomRange3 velocityRandom;
 	Vec3 rotationSpeed{};
@@ -85,6 +120,10 @@ struct ParticleUpdateModule {
 
 	// NormalizedAge に対するスケール倍率
 	Curve1D scaleCurve;
+
+	// 追加機能
+	DragFeature drag;
+	CurlNoiseFeature curlNoise;
 };
 
 // --- Render ---

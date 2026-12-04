@@ -1,0 +1,156 @@
+{
+    "emitterSettings": {
+        "blendMode": 2,
+        "textureFilePath": "Resources/ParticleTexture/circle.png",
+        "vertexType": 0
+    },
+    "emitterSpawn": {
+        "count": 12,
+        "frequency": 0.0010000000474974513,
+        "repeat": false,
+        "useLocalSpace": false,
+        "useRandomPosition": false
+    },
+    "name": "NE_New_1",
+    "particleSpawn": {
+        "initialOffset": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "initialOffsetRandom": {
+            "max": [
+                0.6000000238418579,
+                0.6000000238418579,
+                0.6000000238418579
+            ],
+            "min": [
+                -0.6000000238418579,
+                -0.6000000238418579,
+                -0.6000000238418579
+            ],
+            "useRandom": true
+        },
+        "initialRotate": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "initialRotateRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "initialScale": [
+            1.0,
+            1.0,
+            1.0
+        ],
+        "initialScaleRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        }
+    },
+    "particleUpdate": {
+        "lifeTime": 0.5,
+        "rotationRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "rotationSpeed": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "scaleCurve": {
+            "enabled": false,
+            "keys": []
+        },
+        "scaleRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "scaleSpeed": [
+            4.0,
+            4.0,
+            4.0
+        ],
+        "useGravity": false,
+        "velocity": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "velocityRandom": {
+            "max": [
+                1.5,
+                2.0,
+                1.5
+            ],
+            "min": [
+                -1.5,
+                -0.5,
+                -1.5
+            ],
+            "useRandom": true
+        }
+    },
+    "render": {
+        "color": [
+            1.0,
+            0.550000011920929,
+            0.20000000298023224,
+            1.0
+        ],
+        "colorCurve": {
+            "enabled": false,
+            "keys": []
+        },
+        "colorGradient": {
+            "enabled": false,
+            "keys": []
+        },
+        "flipY": false,
+        "gradientTimeCurve": {
+            "enabled": false,
+            "keys": []
+        },
+        "useBillboard": true
+    },
+    "version": 1
+}

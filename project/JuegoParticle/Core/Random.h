@@ -35,6 +35,11 @@ public:
 		};
 	}
 
+	float Pick(const RandomRange1& range, float fixedValue)
+	{
+		return range.useRandom ? Range(range.minValue, range.maxValue) : fixedValue;
+	}
+
 	// 子インスタンス用のシードを払い出す
 	uint32_t NextSeed() { return static_cast<uint32_t>(engine_()); }
 

@@ -1,9 +1,13 @@
-// ParticleEditor のうち、Overview（カード表示）と Inspector（各モジュールの編集）
+// ParticleEditor のうち、左（エフェクトの木）・中央下（タイムライン）・右（設定のスタック）
 #include "ParticleEditor.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdarg>
 #include <cstdio>
-#include <cstring>
+#include <filesystem>
+#include <system_error>
 
 namespace jparticle::editor {
 
@@ -13,97 +17,234 @@ const ImGuiWindowFlags kPanelFlags =
 	ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
 	ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings;
 
-// ----- カードの寸法 -----
-constexpr float kCardPadding = 12.0f;
-constexpr float kCardGap = 16.0f;
-constexpr float kSystemCardWidth = 170.0f;
-constexpr float kEmitterCardWidth = 180.0f;
-constexpr float kCardHeaderHeight = 26.0f;
-constexpr float kModuleRowHeight = 22.0f;
-constexpr float kCardRounding = 6.0f;
-constexpr float kRowRounding = 4.0f;
-constexpr float kRowInset = 6.0f;
-constexpr float kRowIconWidth = 10.0f;
-constexpr float kRowIconInset = 3.0f;
-constexpr float kTextInset = 8.0f;
-
-const ImU32 kSystemCardColor = IM_COL32(25, 50, 85, 255);
-const ImU32 kSystemCardSelectedColor = IM_COL32(35, 85, 150, 255);
-const ImU32 kEmitterCardColor = IM_COL32(90, 50, 20, 255);
-const ImU32 kEmitterCardSelectedColor = IM_COL32(150, 85, 30, 255);
-const ImU32 kMissingCardColor = IM_COL32(90, 25, 25, 255);
-const ImU32 kCardBorderColor = IM_COL32(255, 255, 255, 255);
-const ImU32 kCardHoverBorderColor = IM_COL32(255, 255, 0, 255);
-const ImU32 kRowColor = IM_COL32(25, 25, 25, 255);
-const ImU32 kRowHoverColor = IM_COL32(45, 45, 45, 255);
-const ImU32 kRowSelectedColor = IM_COL32(70, 70, 70, 255); // 選択行
-const ImU32 kTextColor = IM_COL32(255, 255, 255, 255);
-const ImU32 kSubTextColor = IM_COL32(220, 220, 220, 255);
-
-// モジュールの表示名と色（ParticleEditor::Module の順）
-struct ModuleInfo {
-	const char* label;
-	const char* shortLabel; // Inspector の切り替えボタン用
-	ImU32 color;
-};
-const ModuleInfo kModules[] = {
-	{ "Emitter Settings", "Settings", IM_COL32(255, 150, 70, 255) },
-	{ "Emitter Spawn",    "E.Spawn",  IM_COL32(255, 120, 40, 255) },
-	{ "Particle Spawn",   "P.Spawn",  IM_COL32(120, 220, 80, 255) },
-	{ "Particle Update",  "P.Update", IM_COL32(120, 220, 80, 255) },
-	{ "Render",           "Render",   IM_COL32(220, 80, 80, 255) },
-};
+// ----- 発生のしかた -----
+constexpr float kImmediateDelay = 0.001f;        // 「すぐ出す」ときの frequency（1フレームより短い）
+constexpr float kFrameInterval = 1.0f / 60.0f;   // 毎フレーム相当の間隔
+constexpr float kRateModeMaxInterval = 1.0f / 30.0f; // これ以下の間隔なら「出し続ける」とみなす
+constexpr float kDefaultRate = 30.0f;            // 「出し続ける」に切り替えたときの毎秒の数
+constexpr float kDefaultInterval = 0.5f;         // 「間隔をあけて出す」に切り替えたときの間隔
+constexpr float kMaxRate = 3000.0f;
+constexpr float kDelayHintThreshold = 0.1f;      // これ以上遅れて出るなら注意を出す
+constexpr int   kMaxSpawnCount = 10000;
 
 // ----- 数値入力の範囲 -----
-constexpr int   kMaxSpawnCount = 10000;
 constexpr float kMaxTime = 60.0f;
 constexpr float kMaxLife = 100.0f;
 constexpr float kLargeRange = 1000.0f;
 constexpr float kAngleRange = 6.28f;
-constexpr float kSpeedRange = 10.0f;
-constexpr float kMaxScale = 100.0f;
+constexpr float kSpeedRange = 50.0f;
+
+// ----- 追加機能の入力範囲 -----
+constexpr float kMaxDrag = 50.0f;
+constexpr float kStrongDragHint = 15.0f;        // これ以上なら「ほぼすぐ止まる」と注意を出す
+constexpr float kMaxCurlStrength = 50.0f;
+constexpr float kMinCurlFrequency = 0.01f;
+constexpr float kMaxCurlFrequency = 10.0f;
+constexpr float kMaxCurlScroll = 10.0f;
+constexpr float kPercent = 100.0f;
 
 // ----- タイムライン -----
 constexpr float kTimelineRowHeight = 22.0f;
-constexpr float kTimelineRulerHeight = 22.0f;
-constexpr float kTimelineBarPadding = 2.0f;
 constexpr float kTimelineDefaultLength = 2.0f;
-constexpr float kTimelineUnboundedBar = 1.0f;   // 長さ無制限スロットを全体長の計算に入れるときの長さ
+constexpr float kTimelineUnboundedBar = 1.0f;  // 長さ無制限スロットを全体長の計算に入れるときの長さ
 constexpr float kTimelineHueStep = 0.15f;
+constexpr float kNameColumnWidth = 150.0f;
+constexpr float kSpeedSliderWidth = 110.0f;
+constexpr float kMaxPreviewSpeed = 4.0f;
 const ImU32 kTimelineBgColor = IM_COL32(40, 40, 50, 255);
 const ImU32 kTimelineTickColor = IM_COL32(80, 80, 90, 255);
 const ImU32 kTimelineTickTextColor = IM_COL32(160, 160, 170, 255);
 const ImU32 kTimelineCursorColor = IM_COL32(255, 80, 80, 255);
+const ImU32 kTimelineTextColor = IM_COL32(255, 255, 255, 255);
 
-const char* const kShapeNames[] = { "Plane", "Ring", "Cylinder" };
-const char* const kBlendNames[] = { "None", "Normal", "Add", "Subtract", "Multiply", "Screen" };
+// ----- 右の設定 -----
+constexpr float kCurvePreviewHeight = 34.0f;
+constexpr float kTexturePreviewSize = 40.0f;
+constexpr float kThumbnailSize = 128.0f;
+constexpr float kTemplateDescriptionOffset = 110.0f;
 
-bool IsInside(const ImVec2& p, const ImVec2& a, const ImVec2& b)
+// セクション（モジュール）の色
+const ImVec4 kSpawnColor = ImVec4(0.55f, 0.32f, 0.12f, 1.0f);
+const ImVec4 kInitialColor = ImVec4(0.22f, 0.42f, 0.18f, 1.0f);
+const ImVec4 kMotionColor = ImVec4(0.18f, 0.38f, 0.30f, 1.0f);
+const ImVec4 kLookColor = ImVec4(0.50f, 0.18f, 0.20f, 1.0f);
+const ImVec4 kLifetimeColor = ImVec4(0.35f, 0.22f, 0.50f, 1.0f);
+const ImVec4 kTimingColor = ImVec4(0.18f, 0.30f, 0.50f, 1.0f);
+const ImVec4 kHintColor = ImVec4(1.0f, 0.82f, 0.35f, 1.0f);
+const ImVec4 kAccentButtonColor = ImVec4(0.85f, 0.55f, 0.15f, 1.0f);
+const ImVec4 kFeatureTitleColor = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
+
+const char* const kShapeNames[] = { "四角（板）", "リング", "円柱" };
+const char* const kBlendNames[] = { "なし（不透明）", "通常（半透明）", "加算（光る）", "減算", "乗算", "スクリーン" };
+
+enum class SpawnMode { Burst, Rate, Interval };
+
+std::string Fmt(const char* format, ...)
 {
-	return p.x >= a.x && p.x <= b.x && p.y >= a.y && p.y <= b.y;
+	char buffer[256];
+	va_list args;
+	va_start(args, format);
+	std::vsnprintf(buffer, sizeof(buffer), format, args);
+	va_end(args);
+	return buffer;
 }
 
-// Vec3 の「固定値 + ランダム範囲」をまとめて編集
-bool DrawVec3WithRandom(const char* label, Vec3& value, RandomRange3& random, float speed, float minV, float maxV)
+bool MatchesFilter(const std::string& name, const char* filter)
+{
+	if (!filter || filter[0] == '\0') { return true; }
+	std::string a = name;
+	std::string b = filter;
+	auto lower = [](std::string& s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	};
+	lower(a);
+	lower(b);
+	return a.find(b) != std::string::npos;
+}
+
+// データ（count / frequency / repeat）から見せ方を決める
+SpawnMode GetSpawnMode(const EmitterSpawnModule& s)
+{
+	if (!s.repeat && s.frequency > 0.0f) { return SpawnMode::Burst; }
+	if (s.frequency <= kRateModeMaxInterval) { return SpawnMode::Rate; } // 0 以下（毎フレーム）も含む
+	return SpawnMode::Interval;
+}
+
+float GetSpawnRate(const EmitterSpawnModule& s)
+{
+	const float interval = s.frequency > 0.0f ? s.frequency : kFrameInterval;
+	return static_cast<float>(s.count) / interval;
+}
+
+void SetSpawnRate(EmitterSpawnModule& s, float rate)
+{
+	rate = std::clamp(rate, 1.0f, kMaxRate);
+	const float framesPerSecond = 1.0f / kFrameInterval;
+	if (rate <= framesPerSecond) {
+		s.frequency = 1.0f / rate;
+		s.count = 1;
+	}
+	else {
+		s.frequency = kFrameInterval;
+		s.count = static_cast<uint32_t>(std::lround(rate / framesPerSecond));
+	}
+	s.repeat = true;
+}
+
+std::string SpawnSummary(const EmitterSpawnModule& s)
+{
+	switch (GetSpawnMode(s)) {
+	case SpawnMode::Burst:
+		return s.frequency >= kDelayHintThreshold ? Fmt("一度に%u個（%.2f秒後）", s.count, s.frequency) : Fmt("一度に%u個", s.count);
+	case SpawnMode::Rate:
+		return Fmt("毎秒%.0f個", GetSpawnRate(s));
+	default:
+		return Fmt("%.2f秒ごとに%u個", s.frequency, s.count);
+	}
+}
+
+std::string Vec3Summary(const char* name, const Vec3& value, const RandomRange3& random)
+{
+	if (random.useRandom) { return Fmt("%s %.2f〜%.2f", name, random.minValue.x, random.maxValue.x); }
+	return Fmt("%s %.2f", name, value.x);
+}
+
+bool IsZero(const Vec3& v) { return v.x == 0.0f && v.y == 0.0f && v.z == 0.0f; }
+
+// ラベルと「範囲」ボタン（固定値 ⇔ ランダム範囲）。押されたら true
+bool RangeToggle(const char* label, const char* help, bool& useRandom)
+{
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted(label);
+	if (help && ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", help); }
+	ImGui::SameLine();
+	const bool wasRandom = useRandom;
+	if (wasRandom) {
+		ImGui::PushStyleColor(ImGuiCol_Button, kAccentButtonColor);
+	}
+	const bool pressed = ImGui::SmallButton("範囲");
+	if (pressed) { useRandom = !useRandom; }
+	if (wasRandom) {
+		ImGui::PopStyleColor();
+	}
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip(useRandom ? "いまは「最小〜最大」の間でランダム。押すと固定値に戻す" : "押すと「最小〜最大」の間でランダムにする");
+	}
+	return pressed;
+}
+
+// 「固定値 / ランダム範囲」を切り替えられる float 入力
+bool DrawFloatParam(const char* label, float& value, RandomRange1& random, float speed, float minV, float maxV, const char* help)
 {
 	bool changed = false;
 	ImGui::PushID(label);
-	ImGui::BeginDisabled(random.useRandom);
-	changed |= ImGui::DragFloat3(label, &value.x, speed, minV, maxV);
-	ImGui::EndDisabled();
-	changed |= ImGui::Checkbox("ランダム", &random.useRandom);
+	if (RangeToggle(label, help, random.useRandom)) {
+		// 初めて範囲にするときは今の値から始める
+		if (random.useRandom && random.minValue == 0.0f && random.maxValue == 0.0f) {
+			random.minValue = value;
+			random.maxValue = value;
+		}
+		changed = true;
+	}
 	if (random.useRandom) {
-		ImGui::Indent();
-		changed |= ImGui::DragFloat3("Min", &random.minValue.x, speed, minV, maxV);
-		changed |= ImGui::DragFloat3("Max", &random.maxValue.x, speed, minV, maxV);
-		ImGui::Unindent();
+		changed |= ImGui::DragFloatRange2("##range", &random.minValue, &random.maxValue, speed, minV, maxV, "最小 %.2f", "最大 %.2f");
+	}
+	else {
+		changed |= ImGui::DragFloat("##value", &value, speed, minV, maxV, "%.2f");
 	}
 	ImGui::PopID();
 	return changed;
 }
 
-// 名前入力欄（Enter で確定）。確定したら true
-// syncedKey が変わった（＝選択が変わった）ときだけバッファを現在名で上書きする
+// 「固定値 / ランダム範囲」を切り替えられる Vec3 入力
+bool DrawVec3Param(const char* label, Vec3& value, RandomRange3& random, float speed, float minV, float maxV, const char* help)
+{
+	bool changed = false;
+	ImGui::PushID(label);
+	if (RangeToggle(label, help, random.useRandom)) {
+		// 初めて範囲にするときは今の値から始める
+		if (random.useRandom && IsZero(random.minValue) && IsZero(random.maxValue)) {
+			random.minValue = value;
+			random.maxValue = value;
+		}
+		changed = true;
+	}
+	if (random.useRandom) {
+		changed |= ImGui::DragFloat3("最小", &random.minValue.x, speed, minV, maxV, "%.2f");
+		changed |= ImGui::DragFloat3("最大", &random.maxValue.x, speed, minV, maxV, "%.2f");
+	}
+	else {
+		changed |= ImGui::DragFloat3("##value", &value.x, speed, minV, maxV, "%.2f");
+	}
+	ImGui::PopID();
+	return changed;
+}
+
+// 付いている追加機能を「 / 名前」でつなげる（見出しの要約用）
+std::string FeatureSummary(ModuleSection section, const EmitterAsset& emitter)
+{
+	std::string text;
+	for (const Feature f : FeaturesIn(section)) {
+		if (IsFeatureEnabled(emitter, f)) {
+			text += std::string(" / ") + GetFeatureInfo(f).label;
+		}
+	}
+	return text;
+}
+
+// 色付きの折りたたみ見出し（閉じていても要約が読める）
+bool SectionHeader(const char* title, const std::string& summary, const char* id, const ImVec4& color, bool defaultOpen)
+{
+	ImGui::PushStyleColor(ImGuiCol_Header, color);
+	ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(color.x * 1.25f, color.y * 1.25f, color.z * 1.25f, 1.0f));
+	ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(color.x * 1.4f, color.y * 1.4f, color.z * 1.4f, 1.0f));
+	const std::string label = std::string(title) + "　　" + summary + "###" + id;
+	const bool open = ImGui::CollapsingHeader(label.c_str(), defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+	ImGui::PopStyleColor(3);
+	return open;
+}
+
+// 名前入力欄（Enter で確定）。syncedKey が変わった（＝選択が変わった）ときだけ現在名で上書きする
 bool DrawRenameField(char* buffer, size_t bufferSize, std::string& syncedKey, const std::string& key, const std::string& currentName)
 {
 	if (syncedKey != key) {
@@ -116,168 +257,373 @@ bool DrawRenameField(char* buffer, size_t bufferSize, std::string& syncedKey, co
 } // namespace
 
 // ===============================================
-// 中央下：Overview（System / Emitter のカード）
+// 左：エフェクト（System）の木と、Emitter 素材の一覧
 // ===============================================
-void ParticleEditor::DrawOverviewPanel(const ImVec2& pos, const ImVec2& size)
+void ParticleEditor::DrawBrowserPanel(const ImVec2& pos, const ImVec2& size)
 {
 	ImGui::SetNextWindowPos(pos);
 	ImGui::SetNextWindowSize(size);
-	if (!ImGui::Begin("JP Overview", nullptr, kPanelFlags | ImGuiWindowFlags_HorizontalScrollbar)) {
+	if (!ImGui::Begin("エフェクト###JPAssets", nullptr, kPanelFlags)) {
 		ImGui::End();
 		return;
 	}
 
-	if (openedKind_ == AssetKind::None) {
-		ImGui::TextDisabled("左の Assets から System / Emitter を開いてください");
-		ImGui::End();
-		return;
-	}
+	ImGui::PushStyleColor(ImGuiCol_Button, kAccentButtonColor);
+	if (ImGui::Button("+ 新規エフェクト", ImVec2(-1.0f, 0.0f))) { requestNewEffect_ = true; }
+	ImGui::PopStyleColor();
+	if (ImGui::Button("すべて保存")) { SaveAll(); }
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Ctrl+S"); }
+	ImGui::SameLine();
+	if (ImGui::Button("読み直す")) { requestReloadConfirm_ = true; }
+	ImGui::SetNextItemWidth(-1.0f);
+	ImGui::InputTextWithHint("##filter", "検索", browserFilter_, sizeof(browserFilter_));
 
-	ImDrawList* dl = ImGui::GetWindowDrawList();
-	const ImVec2 origin = ImGui::GetCursorScreenPos();
-	const ImVec2 mouse = ImGui::GetIO().MousePos;
-	const float moduleCount = static_cast<float>(static_cast<int>(Module::Count));
-	const float cardHeight = kCardHeaderHeight + kModuleRowHeight * moduleCount + kRowInset;
-	float x = origin.x + kCardPadding;
-	const float y = origin.y + kCardPadding;
+	ImGui::BeginChild("AssetTree");
 
-	SystemAsset* system = openedKind_ == AssetKind::System ? library_.FindSystemMutable(openedName_) : nullptr;
-	int slotToRemove = -1;
+	// ----- エフェクト（System）：開くと中の Emitter が並ぶ -----
+	ImGui::SeparatorText("エフェクト");
+	for (const std::string& systemName : library_.GetSystemNames()) {
+		const auto system = library_.FindSystem(systemName);
+		bool match = MatchesFilter(systemName, browserFilter_);
+		for (const EmitterSlot& slot : system->emitters) { match = match || MatchesFilter(slot.emitterName, browserFilter_); }
+		if (!match) { continue; }
 
-	// ----- System カード -----
-	if (system) {
-		const ImVec2 p0(x, y);
-		const ImVec2 p1(x + kSystemCardWidth, y + cardHeight);
-		ImGui::SetCursorScreenPos(p0);
-		ImGui::InvisibleButton("SystemCard", ImVec2(kSystemCardWidth, cardHeight));
-		if (ImGui::IsItemClicked()) {
-			selectedKind_ = AssetKind::System;
-			selectedName_ = system->name;
+		const bool isOpened = openedKind_ == AssetKind::System && openedName_ == systemName;
+		const auto dirty = dirtyCache_.find("S:" + systemName);
+		const bool isDirty = dirty != dirtyCache_.end() && dirty->second;
+		ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
+		if (isOpened && selectedKind_ == AssetKind::System) { flags |= ImGuiTreeNodeFlags_Selected; }
+		if (isOpened) { ImGui::SetNextItemOpen(true, ImGuiCond_Appearing); }
+		const std::string label = (isDirty ? "* " : "") + systemName + "##S" + systemName;
+		const bool nodeOpen = ImGui::TreeNodeEx(label.c_str(), flags);
+		if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+			Open(AssetKind::System, systemName);
 		}
-		const bool selected = selectedKind_ == AssetKind::System && selectedName_ == system->name;
-		dl->AddRectFilled(p0, p1, selected ? kSystemCardSelectedColor : kSystemCardColor, kCardRounding);
-		dl->AddRect(p0, p1, ImGui::IsItemHovered() ? kCardHoverBorderColor : kCardBorderColor, kCardRounding);
-
-		char text[256];
-		std::snprintf(text, sizeof(text), "%s%s", IsDirty(AssetKind::System, system->name) ? "* " : "", system->name.c_str());
-		dl->AddText(ImVec2(p0.x + kTextInset, p0.y + kTextInset), kTextColor, text);
-		std::snprintf(text, sizeof(text), "emitters: %zu\nloop: %s\nduration: %s",
-			system->emitters.size(), system->loop ? "on" : "off",
-			system->HasDuration() ? (std::to_string(system->duration).substr(0, 5) + " s").c_str() : "none");
-		dl->AddText(ImVec2(p0.x + kTextInset, p0.y + kCardHeaderHeight + kTextInset), kSubTextColor, text);
-		if (const SystemInstance* instance = world_->Find(previewHandle_)) {
-			std::snprintf(text, sizeof(text), "time: %.2f s", instance->GetTime());
-			dl->AddText(ImVec2(p0.x + kTextInset, p1.y - kCardHeaderHeight), kSubTextColor, text);
-		}
-		x += kSystemCardWidth + kCardGap;
-	}
-
-	// ----- Emitter カード -----
-	auto drawEmitterCard = [&](const std::string& name, int slotIndex) {
-		ImGui::PushID(slotIndex);
-		const ImVec2 p0(x, y);
-		const ImVec2 p1(x + kEmitterCardWidth, y + cardHeight);
-		ImGui::SetCursorScreenPos(p0);
-		ImGui::InvisibleButton("EmitterCard", ImVec2(kEmitterCardWidth, cardHeight));
-		const bool hovered = ImGui::IsItemHovered();
-
-		EmitterAsset* asset = library_.FindEmitterMutable(name);
-		if (!asset) {
-			dl->AddRectFilled(p0, p1, kMissingCardColor, kCardRounding);
-			dl->AddText(ImVec2(p0.x + kTextInset, p0.y + kTextInset), kTextColor, ("(missing) " + name).c_str());
-		}
-		else {
-			const bool selected = selectedKind_ == AssetKind::Emitter && selectedName_ == name;
-			dl->AddRectFilled(p0, p1, selected ? kEmitterCardSelectedColor : kEmitterCardColor, kCardRounding);
-			const std::string title = (IsDirty(AssetKind::Emitter, name) ? "* " : "") + name;
-			dl->AddText(ImVec2(p0.x + kTextInset, p0.y + kTextInset), kTextColor, title.c_str());
-
-			// ヘッダをクリックしたらエミッタを選択（モジュールはそのまま）
-			if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mouse.y < p0.y + kCardHeaderHeight) {
-				SelectEmitter(name, selectedModule_);
+		if (ImGui::BeginPopupContextItem()) {
+			if (ImGui::MenuItem("開く")) { Open(AssetKind::System, systemName); }
+			if (ImGui::MenuItem("保存")) { SaveSystem(systemName); }
+			if (ImGui::MenuItem("削除...")) {
+				pendingDeleteKind_ = AssetKind::System;
+				pendingDeleteName_ = systemName;
 			}
-
-			for (int m = 0; m < static_cast<int>(Module::Count); ++m) {
-				const ImVec2 r0(p0.x + kRowInset, p0.y + kCardHeaderHeight + kModuleRowHeight * m);
-				const ImVec2 r1(p1.x - kRowInset, r0.y + kModuleRowHeight - 2.0f);
-				const bool rowHover = hovered && IsInside(mouse, r0, r1);
-				const bool rowSelected = selected && static_cast<int>(selectedModule_) == m;
-				dl->AddRectFilled(r0, r1, rowSelected ? kRowSelectedColor : (rowHover ? kRowHoverColor : kRowColor), kRowRounding);
-				dl->AddRectFilled(ImVec2(r0.x + kRowIconInset, r0.y + kRowIconInset),
-					ImVec2(r0.x + kRowIconInset + kRowIconWidth, r1.y - kRowIconInset), kModules[m].color, 2.0f);
-				dl->AddText(ImVec2(r0.x + kRowIconInset * 2.0f + kRowIconWidth + 4.0f, r0.y + 4.0f), kSubTextColor, kModules[m].label);
-				if (rowHover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-					SelectEmitter(name, static_cast<Module>(m));
-				}
-			}
-		}
-		dl->AddRect(p0, p1, hovered ? kCardHoverBorderColor : kCardBorderColor, kCardRounding);
-
-		if (ImGui::BeginPopupContextItem("EmitterCardMenu")) {
-			if (ImGui::MenuItem("単体で開く", nullptr, false, asset != nullptr)) { Open(AssetKind::Emitter, name); }
-			if (ImGui::MenuItem("複製", nullptr, false, asset != nullptr)) { DuplicateEmitter(name); }
-			if (slotIndex >= 0 && ImGui::MenuItem("System から外す")) { slotToRemove = slotIndex; }
 			ImGui::EndPopup();
 		}
-		ImGui::PopID();
-		x += kEmitterCardWidth + kCardGap;
-	};
-
-	if (system) {
-		for (int i = 0; i < static_cast<int>(system->emitters.size()); ++i) {
-			drawEmitterCard(system->emitters[i].emitterName, i);
-		}
-	}
-	else if (openedKind_ == AssetKind::Emitter) {
-		drawEmitterCard(openedName_, -1);
-	}
-
-	// スクロール範囲を確保
-	ImGui::SetCursorScreenPos(origin);
-	ImGui::Dummy(ImVec2(x - origin.x, cardHeight + kCardPadding * 2.0f));
-
-	// ----- 背景の右クリック：System にエミッタを追加 -----
-	if (system && ImGui::BeginPopupContextWindow("OverviewMenu", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-		if (ImGui::BeginMenu("既存の Emitter を追加")) {
-			for (const std::string& name : library_.GetEmitterNames()) {
-				if (ImGui::MenuItem(name.c_str())) {
-					EmitterSlot slot;
-					slot.emitterName = name;
-					system->emitters.push_back(slot);
-					pendingRestart_ = true;
+		if (nodeOpen) {
+			for (int i = 0; i < static_cast<int>(system->emitters.size()); ++i) {
+				const std::string& emitterName = system->emitters[i].emitterName;
+				const auto eDirty = dirtyCache_.find("E:" + emitterName);
+				const bool emitterDirty = eDirty != dirtyCache_.end() && eDirty->second;
+				const bool selected = isOpened && selectedKind_ == AssetKind::Emitter && selectedSlot_ == i;
+				const std::string childLabel = (emitterDirty ? "* " : "") + emitterName + "##" + systemName + std::to_string(i);
+				ImGui::TreeNodeEx(childLabel.c_str(),
+					ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+					(selected ? ImGuiTreeNodeFlags_Selected : 0));
+				if (ImGui::IsItemClicked()) {
+					if (!isOpened) { Open(AssetKind::System, systemName); }
+					SelectSlot(i);
 				}
 			}
-			ImGui::EndMenu();
+			ImGui::TreePop();
 		}
-		if (ImGui::MenuItem("新規 Emitter を作って追加")) {
-			EmitterAsset asset;
-			asset.name = MakeUniqueEmitterName("NE_New");
-			library_.AddEmitter(asset);
-			EmitterSlot slot;
-			slot.emitterName = asset.name;
-			system->emitters.push_back(slot);
-			SelectEmitter(asset.name, Module::Settings);
-			pendingRestart_ = true;
-		}
-		ImGui::EndPopup();
 	}
 
-	if (system && slotToRemove >= 0 && slotToRemove < static_cast<int>(system->emitters.size())) {
-		system->emitters.erase(system->emitters.begin() + slotToRemove);
-		pendingRestart_ = true;
+	// ----- Emitter 素材：単体で開いて調整できる。複数のエフェクトで使い回せる -----
+	ImGui::Spacing();
+	ImGui::SeparatorText("Emitter（素材）");
+	if (ImGui::SmallButton("+ Emitter を作る")) { ImGui::OpenPopup("JPNewStandaloneEmitter"); }
+	DrawTemplatePicker("JPNewStandaloneEmitter", false);
+	for (const std::string& name : library_.GetEmitterNames()) {
+		if (!MatchesFilter(name, browserFilter_)) { continue; }
+		const auto dirty = dirtyCache_.find("E:" + name);
+		const bool isDirty = dirty != dirtyCache_.end() && dirty->second;
+		const bool isOpen = openedKind_ == AssetKind::Emitter && openedName_ == name;
+		const std::string label = (isDirty ? "* " : "  ") + name + "##E" + name;
+		if (ImGui::Selectable(label.c_str(), isOpen)) {
+			Open(AssetKind::Emitter, name);
+		}
+		if (ImGui::BeginPopupContextItem()) {
+			if (ImGui::MenuItem("単体で開く")) { Open(AssetKind::Emitter, name); }
+			if (ImGui::MenuItem("保存")) { SaveEmitter(name); }
+			if (ImGui::MenuItem("複製")) { DuplicateEmitter(name); }
+			if (OpenedSystem() && ImGui::MenuItem("開いているエフェクトに追加")) { AddEmitterToOpenedSystem(name); }
+			if (ImGui::MenuItem("削除...")) {
+				pendingDeleteKind_ = AssetKind::Emitter;
+				pendingDeleteName_ = name;
+			}
+			ImGui::EndPopup();
+		}
 	}
-
+	ImGui::EndChild();
 	ImGui::End();
 }
 
 // ===============================================
-// 右：Inspector
+// ひな形の選択（ポップアップ）
+// ===============================================
+void ParticleEditor::DrawTemplatePicker(const char* popupId, bool addToOpenedSystem)
+{
+	if (!ImGui::BeginPopup(popupId)) { return; }
+
+	ImGui::TextDisabled("ひな形から作る（あとから自由に変えられます）");
+	for (size_t i = 0; i < templates_.size(); ++i) {
+		const EmitterTemplate& t = templates_[i];
+		ImGui::PushID(static_cast<int>(i));
+		if (ImGui::Selectable(t.label.c_str(), false, ImGuiSelectableFlags_None, ImVec2(kTemplateDescriptionOffset, 0.0f))) {
+			const std::string name = CreateEmitterFromTemplate(i, t.id);
+			if (addToOpenedSystem) {
+				AddEmitterToOpenedSystem(name);
+			}
+			else {
+				Open(AssetKind::Emitter, name);
+			}
+			SetStatus("Emitter を作成しました（未保存）: " + name);
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", t.description.c_str());
+		ImGui::PopID();
+	}
+
+	if (addToOpenedSystem) {
+		ImGui::Separator();
+		if (ImGui::BeginMenu("既存の Emitter を使う")) {
+			for (const std::string& name : library_.GetEmitterNames()) {
+				if (ImGui::MenuItem(name.c_str())) {
+					AddEmitterToOpenedSystem(name);
+					ImGui::CloseCurrentPopup();
+				}
+			}
+			ImGui::EndMenu();
+		}
+	}
+	ImGui::EndPopup();
+}
+
+// ===============================================
+// 新規エフェクト（System ＋ 最初の Emitter をまとめて作る）
+// ===============================================
+void ParticleEditor::DrawNewEffectPopup()
+{
+	const char* popupId = "新しいエフェクト###JPNewEffect";
+	if (requestNewEffect_) {
+		std::snprintf(newEffectName_, sizeof(newEffectName_), "%s", MakeUniqueSystemName("NS_New").c_str());
+		ImGui::OpenPopup(popupId);
+		requestNewEffect_ = false;
+	}
+	if (!ImGui::BeginPopupModal(popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) { return; }
+
+	ImGui::InputText("名前", newEffectName_, sizeof(newEffectName_));
+	ImGui::TextDisabled("ゲームからはこの名前で再生します（「NS_」が付いていなければ自動で付けます）");
+	ImGui::Spacing();
+	ImGui::TextUnformatted("最初の見た目");
+	for (size_t i = 0; i < templates_.size(); ++i) {
+		ImGui::PushID(static_cast<int>(i));
+		if (ImGui::Selectable(templates_[i].label.c_str(), newEffectTemplate_ == static_cast<int>(i),
+			ImGuiSelectableFlags_DontClosePopups, ImVec2(kTemplateDescriptionOffset, 0.0f))) {
+			newEffectTemplate_ = static_cast<int>(i);
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", templates_[i].description.c_str());
+		ImGui::PopID();
+	}
+	ImGui::Spacing();
+	ImGui::PushStyleColor(ImGuiCol_Button, kAccentButtonColor);
+	if (ImGui::Button("作成")) {
+		CreateEffectFromTemplate(newEffectName_, static_cast<size_t>(newEffectTemplate_));
+		ImGui::CloseCurrentPopup();
+	}
+	ImGui::PopStyleColor();
+	ImGui::SameLine();
+	if (ImGui::Button("キャンセル")) { ImGui::CloseCurrentPopup(); }
+	ImGui::EndPopup();
+}
+
+// ===============================================
+// 中央下：タイムライン（再生操作・Emitter の一覧・表示切り替え）
+// ===============================================
+void ParticleEditor::DrawTimelinePanel(const ImVec2& pos, const ImVec2& size)
+{
+	ImGui::SetNextWindowPos(pos);
+	ImGui::SetNextWindowSize(size);
+	if (!ImGui::Begin("タイムライン###JPTimeline", nullptr, kPanelFlags)) {
+		ImGui::End();
+		return;
+	}
+
+	// ----- 再生操作 -----
+	if (ImGui::Button(previewPaused_ ? "再生" : "一時停止")) { previewPaused_ = !previewPaused_; }
+	ImGui::SameLine();
+	if (ImGui::Button("最初から")) { RestartPreview(); }
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(kSpeedSliderWidth);
+	ImGui::SliderFloat("##speed", &previewSpeed_, 0.0f, kMaxPreviewSpeed, "速度 x%.2f");
+	ImGui::SameLine();
+	if (ImGui::Button("表示設定")) { ImGui::OpenPopup("JPPreviewSettings"); }
+	DrawPreviewSettingsPopup();
+	const SystemInstance* instance = world_->Find(previewHandle_);
+	ImGui::SameLine();
+	ImGui::TextDisabled("%.2f 秒", instance ? instance->GetTime() : 0.0f);
+
+	if (openedKind_ == AssetKind::None) {
+		ImGui::Separator();
+		ImGui::TextDisabled("左の一覧からエフェクトを選ぶか、「+ 新規エフェクト」で作成してください");
+		ImGui::End();
+		return;
+	}
+
+	// ----- 行（System なら中の Emitter、単体ならその Emitter だけ） -----
+	struct Row {
+		std::string name;
+		int slot = -1;
+		float start = 0.0f;
+		float duration = EmitterSlot::kNoDuration;
+	};
+	std::vector<Row> rows;
+	SystemAsset* system = OpenedSystem();
+	float length = 0.0f;
+	if (system) {
+		for (int i = 0; i < static_cast<int>(system->emitters.size()); ++i) {
+			const EmitterSlot& s = system->emitters[i];
+			rows.push_back({ s.emitterName, i, s.startTime, s.duration });
+			length = (std::max)(length, s.startTime + (s.HasDuration() ? s.duration : kTimelineUnboundedBar));
+		}
+		if (system->HasDuration()) { length = system->duration; }
+	}
+	else {
+		rows.push_back({ openedName_, -1, 0.0f, EmitterSlot::kNoDuration });
+	}
+	// 長さを決めていない場合は、再生が進むのに合わせて目盛りを伸ばす（カーソルが端に張り付かないように）
+	const bool hasFixedLength = system && system->HasDuration();
+	if (!hasFixedLength) {
+		length = (std::max)(length, kTimelineDefaultLength);
+		if (instance) { length = (std::min)((std::max)(length, std::ceil(instance->GetTime())), kMaxTime); }
+	}
+
+	if (ImGui::BeginTable("TimelineRows", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+		ImGui::TableSetupColumn("表示", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Emitter", ImGuiTableColumnFlags_WidthFixed, kNameColumnWidth);
+		ImGui::TableSetupColumn("時間", ImGuiTableColumnFlags_WidthStretch);
+
+		// 目盛り
+		ImGui::TableNextRow();
+		ImGui::TableSetColumnIndex(0);
+		ImGui::TextDisabled("表示");
+		ImGui::TableSetColumnIndex(1);
+		ImGui::TextDisabled("Emitter");
+		ImGui::TableSetColumnIndex(2);
+		const float barX0 = ImGui::GetCursorScreenPos().x;
+		const float barWidth = ImGui::GetContentRegionAvail().x;
+		const float pixelPerSec = barWidth / length;
+		{
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			const float y = ImGui::GetCursorScreenPos().y;
+			for (int sec = 0; static_cast<float>(sec) <= length; ++sec) {
+				const float x = barX0 + sec * pixelPerSec;
+				dl->AddText(ImVec2(x + 2.0f, y), kTimelineTickTextColor, Fmt("%d秒", sec).c_str());
+			}
+			ImGui::Dummy(ImVec2(barWidth, ImGui::GetTextLineHeight()));
+		}
+
+		for (size_t r = 0; r < rows.size(); ++r) {
+			const Row& row = rows[r];
+			ImGui::PushID(static_cast<int>(r));
+			ImGui::TableNextRow();
+
+			// 表示 / ソロ
+			ImGui::TableSetColumnIndex(0);
+			bool shown = hiddenEmitters_.count(row.name) == 0;
+			if (ImGui::Checkbox("##visible", &shown)) {
+				if (shown) { hiddenEmitters_.erase(row.name); } else { hiddenEmitters_.insert(row.name); }
+			}
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("ビューポートに表示する"); }
+			ImGui::SameLine();
+			const bool solo = soloEmitter_ == row.name;
+			if (solo) { ImGui::PushStyleColor(ImGuiCol_Button, kAccentButtonColor); }
+			if (ImGui::SmallButton("ソロ")) { soloEmitter_ = solo ? std::string() : row.name; }
+			if (solo) { ImGui::PopStyleColor(); }
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("この Emitter だけ表示する（もう一度押すと解除）"); }
+
+			// 名前（クリックで選択）
+			ImGui::TableSetColumnIndex(1);
+			const bool selected = selectedKind_ == AssetKind::Emitter &&
+				(row.slot >= 0 ? selectedSlot_ == row.slot : selectedName_ == row.name);
+			const auto dirty = dirtyCache_.find("E:" + row.name);
+			const bool isDirty = dirty != dirtyCache_.end() && dirty->second;
+			const std::string nameLabel = (isDirty ? "* " : "") + row.name;
+			if (ImGui::Selectable(nameLabel.c_str(), selected)) {
+				if (row.slot >= 0) { SelectSlot(row.slot); }
+				else {
+					selectedKind_ = AssetKind::Emitter;
+					selectedName_ = row.name;
+					selectedSlot_ = -1;
+				}
+			}
+
+			// 時間の帯
+			ImGui::TableSetColumnIndex(2);
+			const ImVec2 p0 = ImGui::GetCursorScreenPos();
+			if (ImGui::InvisibleButton("bar", ImVec2(barWidth, kTimelineRowHeight)) && row.slot >= 0) {
+				SelectSlot(row.slot);
+			}
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			dl->AddRectFilled(p0, ImVec2(p0.x + barWidth, p0.y + kTimelineRowHeight), kTimelineBgColor);
+			for (int sec = 0; static_cast<float>(sec) <= length; ++sec) {
+				const float x = p0.x + sec * pixelPerSec;
+				dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + kTimelineRowHeight), kTimelineTickColor);
+			}
+			const float maxX = p0.x + barWidth;
+			const float start = (std::min)(p0.x + row.start * pixelPerSec, maxX);
+			const float end = (std::min)(p0.x + (row.duration > 0.0f ? row.start + row.duration : length) * pixelPerSec, maxX);
+			const ImU32 color = ImColor::HSV(kTimelineHueStep * static_cast<float>(r), 0.55f, IsEmitterShown(row.name) ? 0.8f : 0.35f);
+			dl->AddRectFilled(ImVec2(start, p0.y + 2.0f), ImVec2((std::max)(end, start + 4.0f), p0.y + kTimelineRowHeight - 2.0f), color, 3.0f);
+			if (row.duration <= 0.0f) {
+				const char* endless = "止めない >>";
+				dl->AddText(ImVec2(end - ImGui::CalcTextSize(endless).x - 4.0f, p0.y + 3.0f), kTimelineTextColor, endless);
+			}
+			if (instance) {
+				const float cx = p0.x + (std::min)(instance->GetTime(), length) * pixelPerSec;
+				dl->AddLine(ImVec2(cx, p0.y), ImVec2(cx, p0.y + kTimelineRowHeight), kTimelineCursorColor, 2.0f);
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+
+	// ----- Emitter の追加 -----
+	if (system) {
+		if (ImGui::Button("+ Emitter を追加")) { ImGui::OpenPopup("JPAddEmitter"); }
+		DrawTemplatePicker("JPAddEmitter", true);
+		ImGui::SameLine();
+		ImGui::TextDisabled("1つのエフェクトに複数の Emitter（火花＋煙＋光 など）を重ねられます");
+	}
+	else {
+		ImGui::TextDisabled("Emitter を単体で開いています。");
+		ImGui::SameLine();
+		if (ImGui::SmallButton("この Emitter でエフェクトを作る")) {
+			std::string base = openedName_;
+			if (base.rfind("NE_", 0) == 0) { base = base.substr(3); }
+			SystemAsset asset;
+			asset.name = MakeUniqueSystemName("NS_" + base);
+			EmitterSlot slot;
+			slot.emitterName = openedName_;
+			asset.emitters.push_back(slot);
+			library_.AddSystem(asset);
+			Open(AssetKind::System, asset.name);
+			SelectSlot(0);
+			SetStatus("エフェクトを作成しました（未保存）: " + asset.name);
+		}
+	}
+	ImGui::End();
+}
+
+// ===============================================
+// 右：設定（System 全体 / Emitter のモジュールのスタック）
 // ===============================================
 void ParticleEditor::DrawInspectorPanel(const ImVec2& pos, const ImVec2& size)
 {
 	ImGui::SetNextWindowPos(pos);
 	ImGui::SetNextWindowSize(size);
-	if (!ImGui::Begin("JP Inspector", nullptr, kPanelFlags)) {
+	if (!ImGui::Begin("設定###JPInspector", nullptr, kPanelFlags)) {
 		ImGui::End();
 		return;
 	}
@@ -288,12 +634,22 @@ void ParticleEditor::DrawInspectorPanel(const ImVec2& pos, const ImVec2& size)
 		}
 	}
 	else if (selectedKind_ == AssetKind::Emitter) {
+		// System 内の Emitter を選んでいる場合は、スロットの中身に合わせる（差し替えられても追従）
+		if (const EmitterSlot* slot = SelectedSlot()) { selectedName_ = slot->emitterName; }
 		if (EmitterAsset* emitter = library_.FindEmitterMutable(selectedName_)) {
 			DrawEmitterInspector(*emitter);
 		}
+		else {
+			ImGui::TextColored(kHintColor, "Emitter \"%s\" が見つかりません", selectedName_.c_str());
+		}
 	}
 	else {
-		ImGui::TextDisabled("System / Emitter を選択してください");
+		ImGui::TextWrapped("左の一覧からエフェクトを選ぶか、「+ 新規エフェクト」で作成してください。");
+		ImGui::Spacing();
+		ImGui::TextDisabled("エフェクト（System）… ゲームから再生する単位。複数の Emitter を重ねたもの");
+		ImGui::TextDisabled("Emitter … 粒子の出方・動き・見た目の設定ひとまとまり");
+		ImGui::Spacing();
+		ImGui::TextDisabled("Ctrl+Z: 元に戻す　Ctrl+Y: やり直す　Ctrl+S: すべて保存");
 	}
 
 	ImGui::End();
@@ -301,122 +657,103 @@ void ParticleEditor::DrawInspectorPanel(const ImVec2& pos, const ImVec2& size)
 
 void ParticleEditor::DrawSystemInspector(SystemAsset& system)
 {
-	ImGui::TextColored(ImVec4(0.7f, 0.9f, 1.0f, 1.0f), "System");
+	ImGui::TextColored(ImVec4(0.7f, 0.9f, 1.0f, 1.0f), "エフェクト（System）");
 	ImGui::Separator();
 
 	if (DrawRenameField(renameBuffer_, sizeof(renameBuffer_), renameTargetName_, "S:" + system.name, system.name)) {
-		const std::string oldName = system.name;
-		if (RenameSystem(oldName, renameBuffer_)) { return; } // system の参照先が変わったので次フレームで描き直す
+		if (RenameSystem(system.name, renameBuffer_)) { return; }
 		renameTargetName_.clear();
 	}
-
 	const bool dirty = IsDirty(AssetKind::System, system.name);
 	if (ImGui::Button(dirty ? "保存 *" : "保存")) { SaveSystem(system.name); }
-	ImGui::SameLine();
-	if (ImGui::Button("プレビュー再生")) {
-		if (openedKind_ == AssetKind::System && openedName_ == system.name) { RestartPreview(); }
-		else { Open(AssetKind::System, system.name); }
-	}
 	ImGui::SameLine();
 	if (ImGui::Button("削除...")) {
 		pendingDeleteKind_ = AssetKind::System;
 		pendingDeleteName_ = system.name;
 	}
 
-	ImGui::SeparatorText("System 全体");
+	ImGui::SeparatorText("全体");
 	ImGui::Checkbox("ループ再生", &system.loop);
-	ImGui::DragFloat("長さ (秒, 0=無制限)", &system.duration, 0.05f, 0.0f, kMaxTime, "%.2f");
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("「長さ」に達したら最初からやり直す"); }
+	ImGui::DragFloat("長さ (秒, 0=決めない)", &system.duration, 0.05f, 0.0f, kMaxTime, "%.2f");
 
-	ImGui::SeparatorText("Emitters");
-	const std::vector<std::string> emitterNames = library_.GetEmitterNames();
+	ImGui::SeparatorText("中の Emitter（クリックで設定を開く）");
 	int moveUp = -1;
 	int moveDown = -1;
 	int removeIndex = -1;
-	bool changed = false;
-
 	for (int i = 0; i < static_cast<int>(system.emitters.size()); ++i) {
-		EmitterSlot& slot = system.emitters[i];
+		const EmitterSlot& slot = system.emitters[i];
 		ImGui::PushID(i);
-
 		const bool missing = !library_.FindEmitter(slot.emitterName);
-		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-		if (ImGui::BeginCombo("##emitter", slot.emitterName.c_str())) {
-			for (const std::string& name : emitterNames) {
-				if (ImGui::Selectable(name.c_str(), name == slot.emitterName)) {
-					slot.emitterName = name;
-					changed = true;
-				}
-			}
-			ImGui::EndCombo();
+		const std::string label = missing ? "(見つからない) " + slot.emitterName : slot.emitterName;
+		if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowOverlap,
+			ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 0.0f))) {
+			SelectSlot(i);
 		}
 		ImGui::SameLine();
-		if (ImGui::SmallButton("編集")) { SelectEmitter(slot.emitterName, selectedModule_); }
+		const std::string timing = Fmt("%.2f秒〜", slot.startTime) + (slot.HasDuration() ? Fmt("%.2f秒間", slot.duration) : std::string("止めない"));
+		ImGui::TextDisabled("%s", timing.c_str());
 		ImGui::SameLine();
 		if (ImGui::ArrowButton("up", ImGuiDir_Up)) { moveUp = i; }
 		ImGui::SameLine();
 		if (ImGui::ArrowButton("down", ImGuiDir_Down)) { moveDown = i; }
 		ImGui::SameLine();
-		if (ImGui::SmallButton("x")) { removeIndex = i; }
-		if (missing) {
-			ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Emitter が見つかりません");
-		}
-
-		changed |= ImGui::DragFloat("開始 (秒)", &slot.startTime, 0.01f, 0.0f, kMaxTime, "%.2f");
-		bool hasDuration = slot.HasDuration();
-		if (ImGui::Checkbox("自動停止", &hasDuration)) {
-			slot.duration = hasDuration ? 1.0f : EmitterSlot::kNoDuration;
-			changed = true;
-		}
-		if (hasDuration) {
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-			changed |= ImGui::DragFloat("秒後##duration", &slot.duration, 0.05f, 0.01f, kMaxTime, "%.2f");
-		}
-		changed |= ImGui::Checkbox("自動再生", &slot.autoPlay);
-		ImGui::Separator();
+		if (ImGui::SmallButton("外す")) { removeIndex = i; }
 		ImGui::PopID();
 	}
-
 	auto& slots = system.emitters;
-	if (moveUp > 0) { std::swap(slots[moveUp], slots[moveUp - 1]); changed = true; }
-	if (moveDown >= 0 && moveDown + 1 < static_cast<int>(slots.size())) { std::swap(slots[moveDown], slots[moveDown + 1]); changed = true; }
-	if (removeIndex >= 0) { slots.erase(slots.begin() + removeIndex); changed = true; }
+	bool structureChanged = false;
+	if (moveUp > 0) { std::swap(slots[moveUp], slots[moveUp - 1]); structureChanged = true; }
+	if (moveDown >= 0 && moveDown + 1 < static_cast<int>(slots.size())) { std::swap(slots[moveDown], slots[moveDown + 1]); structureChanged = true; }
+	if (removeIndex >= 0) { slots.erase(slots.begin() + removeIndex); structureChanged = true; }
+	if (structureChanged && openedKind_ == AssetKind::System && openedName_ == system.name) { pendingRestart_ = true; }
 
-	if (ImGui::BeginCombo("##add", "+ Emitter を追加")) {
-		for (const std::string& name : emitterNames) {
-			if (ImGui::Selectable(name.c_str())) {
-				EmitterSlot slot;
-				slot.emitterName = name;
-				slots.push_back(slot);
-				changed = true;
-			}
-		}
-		ImGui::EndCombo();
+	if (openedKind_ == AssetKind::System && openedName_ == system.name) {
+		if (ImGui::Button("+ Emitter を追加")) { ImGui::OpenPopup("JPAddEmitterInspector"); }
+		DrawTemplatePicker("JPAddEmitterInspector", true);
 	}
+}
 
-	ImGui::TextDisabled("開始: System 再生からこの時間後に発生開始\n自動停止: 発生開始から指定秒数で停止");
-
-	// スロット構成は再生中のインスタンスにコピーされているので、作り直して反映する
-	if (changed && openedKind_ == AssetKind::System && openedName_ == system.name) {
-		pendingRestart_ = true;
+void ParticleEditor::DrawSlotTiming(EmitterSlot& slot)
+{
+	bool changed = false;
+	changed |= ImGui::DragFloat("開始 (秒)", &slot.startTime, 0.01f, 0.0f, kMaxTime, "%.2f");
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("エフェクトの再生開始から何秒後に出し始めるか"); }
+	bool hasDuration = slot.HasDuration();
+	if (ImGui::Checkbox("途中で止める", &hasDuration)) {
+		slot.duration = hasDuration ? 1.0f : EmitterSlot::kNoDuration;
+		changed = true;
 	}
+	if (hasDuration) {
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+		changed |= ImGui::DragFloat("秒後に止める", &slot.duration, 0.05f, 0.01f, kMaxTime, "%.2f");
+	}
+	changed |= ImGui::Checkbox("自動で出し始める", &slot.autoPlay);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると、開始時刻になっても出さない（ゲーム側から出す用）"); }
+	if (changed) { pendingRestart_ = true; }
 }
 
 void ParticleEditor::DrawEmitterInspector(EmitterAsset& emitter)
 {
+	EmitterSlot* slot = SelectedSlot();
 	ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.5f, 1.0f), "Emitter");
+	if (slot) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("（エフェクト %s の %d 番目）", openedName_.c_str(), selectedSlot_ + 1);
+		if (ImGui::SmallButton("< エフェクト全体の設定へ")) {
+			SelectSystemRoot();
+			return;
+		}
+	}
 	ImGui::Separator();
 
 	if (DrawRenameField(renameBuffer_, sizeof(renameBuffer_), renameTargetName_, "E:" + emitter.name, emitter.name)) {
-		const std::string oldName = emitter.name;
-		if (RenameEmitter(oldName, renameBuffer_)) { return; }
+		if (RenameEmitter(emitter.name, renameBuffer_)) { return; }
 		renameTargetName_.clear();
 	}
-
 	const bool dirty = IsDirty(AssetKind::Emitter, emitter.name);
 	if (ImGui::Button(dirty ? "保存 *" : "保存")) { SaveEmitter(emitter.name); }
-	ImGui::SameLine();
-	if (ImGui::Button("単体プレビュー")) { Open(AssetKind::Emitter, emitter.name); }
 	ImGui::SameLine();
 	if (ImGui::Button("複製")) {
 		DuplicateEmitter(emitter.name);
@@ -427,136 +764,369 @@ void ParticleEditor::DrawEmitterInspector(EmitterAsset& emitter)
 		pendingDeleteKind_ = AssetKind::Emitter;
 		pendingDeleteName_ = emitter.name;
 	}
-
 	const std::vector<std::string> users = SystemsUsingEmitter(emitter.name);
-	if (!users.empty()) {
+	if (users.size() > 1) {
 		std::string list;
 		for (const std::string& u : users) { list += (list.empty() ? "" : ", ") + u; }
-		ImGui::TextDisabled("使用中の System: %s", list.c_str());
-	}
-
-	// モジュール切り替え（Overview のカードの行と同じ）
-	ImGui::Separator();
-	for (int m = 0; m < static_cast<int>(Module::Count); ++m) {
-		if (m > 0) { ImGui::SameLine(); }
-		const ImU32 color = kModules[m].color;
-		const ImVec4 c = ImGui::ColorConvertU32ToFloat4(color);
-		const bool selected = static_cast<int>(selectedModule_) == m;
-		ImGui::PushStyleColor(ImGuiCol_Button, selected ? ImVec4(c.x * 0.7f, c.y * 0.7f, c.z * 0.7f, 1.0f) : ImVec4(0.25f, 0.25f, 0.25f, 1.0f));
-		// 幅が足りないので短い名前のボタンにしてツールチップで正式名を出す
-		if (ImGui::Button(kModules[m].shortLabel)) { selectedModule_ = static_cast<Module>(m); }
+		ImGui::PushStyleColor(ImGuiCol_Text, kHintColor);
+		ImGui::TextWrapped("複数のエフェクトで共有中: %s（変更はすべてに効きます）", list.c_str());
 		ImGui::PopStyleColor();
-		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", kModules[m].label); }
 	}
-	ImGui::SeparatorText(kModules[static_cast<int>(selectedModule_)].label);
 
-	switch (selectedModule_) {
-	case Module::Settings: DrawModuleSettings(emitter); break;
-	case Module::EmitterSpawn: DrawModuleEmitterSpawn(emitter); break;
-	case Module::ParticleSpawn: DrawModuleParticleSpawn(emitter); break;
-	case Module::ParticleUpdate: DrawModuleParticleUpdate(emitter); break;
-	case Module::Render: DrawModuleRender(emitter); break;
-	default: break;
+	// System 内のタイミング（このスロットだけの設定）
+	if (slot) {
+		const std::string summary = Fmt("%.2f秒から", slot->startTime) + (slot->HasDuration() ? Fmt(" %.2f秒間", slot->duration) : std::string(" 止めない"));
+		if (SectionHeader("エフェクト内のタイミング", summary, "timing", kTimingColor, false)) {
+			DrawSlotTiming(*slot);
+		}
 	}
+
+	DrawHints(emitter);
+
+	DrawSectionSpawn(emitter);
+	DrawSectionInitial(emitter);
+	DrawSectionMotion(emitter);
+	DrawSectionLook(emitter);
+	DrawSectionLifetime(emitter);
 }
 
 // ===============================================
-// モジュール
+// 注意表示：「見えない」「動かない」になりやすい設定を知らせる
 // ===============================================
-bool ParticleEditor::DrawModuleSettings(EmitterAsset& emitter)
+void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 {
-	bool changed = false;
-	int shape = static_cast<int>(emitter.emitterSettings.vertexType);
-	if (ImGui::Combo("形状", &shape, kShapeNames, IM_ARRAYSIZE(kShapeNames))) {
-		emitter.emitterSettings.vertexType = static_cast<MeshShape>(shape);
-		changed = true;
+	std::vector<std::string> hints;
+	const EmitterSpawnModule& spawn = emitter.emitterSpawn;
+	if (GetSpawnMode(spawn) == SpawnMode::Burst && spawn.frequency >= kDelayHintThreshold) {
+		hints.push_back(Fmt("最初に出るまで %.2f 秒あります（「発生」の遅れ）", spawn.frequency));
 	}
-	int blend = static_cast<int>(emitter.emitterSettings.blendMode);
-	if (ImGui::Combo("ブレンドモード", &blend, kBlendNames, IM_ARRAYSIZE(kBlendNames))) {
-		emitter.emitterSettings.blendMode = static_cast<BlendMode>(blend);
-		changed = true;
+	const RandomRange1& lifeRandom = emitter.particleUpdate.lifeTimeRandom;
+	const float longestLife = lifeRandom.useRandom ? (std::max)(lifeRandom.minValue, lifeRandom.maxValue) : emitter.particleUpdate.lifeTime;
+	if (longestLife <= 0.0f) {
+		hints.push_back("寿命が 0 のため表示されません（「寿命と変化」）");
 	}
-	changed |= DrawTextureCombo(emitter);
-	return changed;
+	if (emitter.render.color.w <= 0.0f && !emitter.render.colorGradient.IsActive()) {
+		hints.push_back("色の不透明度（A）が 0 のため見えません（「見た目」）");
+	}
+	const std::string& texture = emitter.emitterSettings.textureFilePath;
+	std::error_code ec;
+	if (texture.empty()) {
+		hints.push_back("テクスチャが未設定です（既定の煙テクスチャを使います）");
+	}
+	else if (!std::filesystem::exists(texture, ec)) {
+		hints.push_back("テクスチャが見つかりません: " + texture);
+	}
+	const ParticleUpdateModule& u = emitter.particleUpdate;
+	const bool noMotion = IsZero(u.velocity) && !u.velocityRandom.useRandom && !u.useGravity &&
+		IsZero(u.rotationSpeed) && !u.rotationRandom.useRandom &&
+		IsZero(u.scaleSpeed) && !u.scaleRandom.useRandom && !u.scaleCurve.IsActive() &&
+		!emitter.emitterSpawn.useRandomPosition && !emitter.particleSpawn.initialOffsetRandom.useRandom &&
+		!u.curlNoise.enabled;
+	if (noMotion) {
+		hints.push_back("動きがありません（その場に出て消えます）。「動き」で速度を付けられます");
+	}
+	if (u.drag.enabled && u.drag.strength >= kStrongDragHint) {
+		hints.push_back("空気抵抗が強く、出た直後にほぼ止まります（「動き」の空気抵抗）");
+	}
+	if (u.curlNoise.enabled && u.curlNoise.strength <= 0.0f) {
+		hints.push_back("カールノイズの強さが 0 のため効いていません");
+	}
+	if (hints.empty()) { return; }
+
+	ImGui::PushStyleColor(ImGuiCol_Text, kHintColor);
+	for (const std::string& h : hints) {
+		ImGui::TextWrapped("! %s", h.c_str());
+	}
+	ImGui::PopStyleColor();
 }
 
-bool ParticleEditor::DrawModuleEmitterSpawn(EmitterAsset& emitter)
+// ===============================================
+// セクション（モジュール）
+// ===============================================
+bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 {
-	bool changed = false;
-	EmitterSpawnModule& spawn = emitter.emitterSpawn;
+	EmitterSpawnModule& s = emitter.emitterSpawn;
+	if (!SectionHeader("発生", SpawnSummary(s), "spawn", kSpawnColor, true)) { return false; }
 
-	int count = static_cast<int>(spawn.count);
-	if (ImGui::DragInt("発生数", &count, 1.0f, 1, kMaxSpawnCount)) {
-		spawn.count = static_cast<uint32_t>(std::clamp(count, 1, kMaxSpawnCount));
-		changed = true;
-	}
-	changed |= ImGui::DragFloat("発生間隔(秒)", &spawn.frequency, 0.01f, 0.0f, kMaxTime, "%.3f");
-	if (ImGui::IsItemHovered()) {
-		ImGui::SetTooltip("最初の発生もこの秒数後。0 にすると毎フレーム発生（繰り返し設定に関係なく出続ける）");
-	}
-	changed |= ImGui::Checkbox("繰り返し", &spawn.repeat);
-	changed |= ImGui::Checkbox("ランダム位置 (+-1)", &spawn.useRandomPosition);
-	changed |= ImGui::Checkbox("ローカル空間", &spawn.useLocalSpace);
-	if (ImGui::IsItemHovered()) {
-		ImGui::SetTooltip("ON: 発生後も粒子がエミッタの移動についていく");
-	}
-	return changed;
-}
-
-bool ParticleEditor::DrawModuleParticleSpawn(EmitterAsset& emitter)
-{
 	bool changed = false;
-	ParticleSpawnModule& ps = emitter.particleSpawn;
-	changed |= DrawVec3WithRandom("初期スケール", ps.initialScale, ps.initialScaleRandom, 0.01f, -kLargeRange, kLargeRange);
-	ImGui::Separator();
-	changed |= DrawVec3WithRandom("初期回転", ps.initialRotate, ps.initialRotateRandom, 0.01f, -kAngleRange, kAngleRange);
-	ImGui::Separator();
-	changed |= DrawVec3WithRandom("初期オフセット", ps.initialOffset, ps.initialOffsetRandom, 0.01f, -kLargeRange, kLargeRange);
-	return changed;
-}
-
-bool ParticleEditor::DrawModuleParticleUpdate(EmitterAsset& emitter)
-{
-	bool changed = false;
-	ParticleUpdateModule& pu = emitter.particleUpdate;
-	changed |= ImGui::DragFloat("寿命(秒)", &pu.lifeTime, 0.01f, 0.0f, kMaxLife, "%.2f");
-	changed |= ImGui::Checkbox("重力", &pu.useGravity);
-	ImGui::Separator();
-	changed |= DrawVec3WithRandom("速度", pu.velocity, pu.velocityRandom, 0.01f, -kLargeRange, kLargeRange);
-	ImGui::Separator();
-	changed |= DrawVec3WithRandom("回転速度", pu.rotationSpeed, pu.rotationRandom, 0.01f, -kSpeedRange, kSpeedRange);
-	ImGui::Separator();
-	changed |= DrawVec3WithRandom("スケール速度", pu.scaleSpeed, pu.scaleRandom, 0.01f, -kSpeedRange, kSpeedRange);
-	ImGui::Separator();
-	if (ImGui::Button(pu.scaleCurve.enabled ? "スケールカーブを編集... (有効)" : "スケールカーブを編集...")) {
-		OpenCurve(emitter.name, CurveTarget::Kind::Scale);
-	}
-	return changed;
-}
-
-bool ParticleEditor::DrawModuleRender(EmitterAsset& emitter)
-{
-	bool changed = false;
-	RenderModule& r = emitter.render;
-	changed |= ImGui::ColorEdit4("ベース色", &r.color.x);
-	changed |= ImGui::Checkbox("ビルボード", &r.useBillboard);
+	const SpawnMode mode = GetSpawnMode(s);
+	int m = static_cast<int>(mode);
+	ImGui::RadioButton("一度に出す", &m, static_cast<int>(SpawnMode::Burst));
 	ImGui::SameLine();
-	changed |= ImGui::Checkbox("上下反転 (Flip Y)", &r.flipY);
-
-	ImGui::SeparatorText("カラーグラデーション");
-	changed |= DrawColorGradient("gradient", r.colorGradient, r.color);
-	if (ImGui::Button(r.gradientTimeCurve.enabled ? "グラデーション時間カーブ... (有効)" : "グラデーション時間カーブ...")) {
-		OpenCurve(emitter.name, CurveTarget::Kind::GradientTime);
+	ImGui::RadioButton("出し続ける", &m, static_cast<int>(SpawnMode::Rate));
+	ImGui::SameLine();
+	ImGui::RadioButton("間隔をあけて", &m, static_cast<int>(SpawnMode::Interval));
+	if (m != static_cast<int>(mode)) {
+		switch (static_cast<SpawnMode>(m)) {
+		case SpawnMode::Burst:
+			s.repeat = false;
+			s.frequency = kImmediateDelay;
+			break;
+		case SpawnMode::Rate:
+			SetSpawnRate(s, kDefaultRate);
+			break;
+		case SpawnMode::Interval:
+			s.repeat = true;
+			s.frequency = kDefaultInterval;
+			break;
+		}
+		changed = true;
 	}
 
-	ImGui::SeparatorText("強さ / アルファ");
-	if (ImGui::Button(r.colorCurve.enabled ? "カラー強度/アルファ カーブ... (有効)" : "カラー強度/アルファ カーブ...")) {
-		OpenCurve(emitter.name, CurveTarget::Kind::ColorIntensity);
+	switch (static_cast<SpawnMode>(m)) {
+	case SpawnMode::Burst: {
+		int count = static_cast<int>(s.count);
+		if (ImGui::DragInt("数", &count, 1.0f, 1, kMaxSpawnCount)) {
+			s.count = static_cast<uint32_t>(std::clamp(count, 1, kMaxSpawnCount));
+			changed = true;
+		}
+		float delay = s.frequency <= kImmediateDelay * 2.0f ? 0.0f : s.frequency;
+		if (ImGui::DragFloat("出るまでの遅れ (秒)", &delay, 0.01f, 0.0f, kMaxTime, "%.2f")) {
+			s.frequency = (std::max)(kImmediateDelay, delay);
+			changed = true;
+		}
+		break;
 	}
-	ImGui::TextDisabled("注: 描画時に寿命に応じてアルファが (1 - age) 倍される（旧仕様）");
+	case SpawnMode::Rate: {
+		float rate = GetSpawnRate(s);
+		if (ImGui::DragFloat("1秒あたりの数", &rate, 0.5f, 1.0f, kMaxRate, "%.0f")) {
+			SetSpawnRate(s, rate);
+			changed = true;
+		}
+		break;
+	}
+	case SpawnMode::Interval: {
+		changed |= ImGui::DragFloat("間隔 (秒)", &s.frequency, 0.01f, kRateModeMaxInterval, kMaxTime, "%.2f");
+		int count = static_cast<int>(s.count);
+		if (ImGui::DragInt("1回の数", &count, 1.0f, 1, kMaxSpawnCount)) {
+			s.count = static_cast<uint32_t>(std::clamp(count, 1, kMaxSpawnCount));
+			changed = true;
+		}
+		break;
+	}
+	}
 
-	ImGui::SeparatorText("テクスチャ");
+	ImGui::Spacing();
+	changed |= ImGui::Checkbox("出る位置を ±1 の範囲でばらつかせる", &s.useRandomPosition);
+	changed |= ImGui::Checkbox("出た後もエミッタの移動についていく", &s.useLocalSpace);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オン: 剣先のオーラのように持ち主と一緒に動く\nオフ: 出た場所に残る（足跡・煙など）"); }
+	return changed;
+}
+
+bool ParticleEditor::DrawSectionInitial(EmitterAsset& emitter)
+{
+	ParticleSpawnModule& p = emitter.particleSpawn;
+	if (!SectionHeader("出た瞬間の状態", Vec3Summary("大きさ", p.initialScale, p.initialScaleRandom), "initial", kInitialColor, false)) {
+		return false;
+	}
+	bool changed = false;
+	changed |= DrawVec3Param("大きさ", p.initialScale, p.initialScaleRandom, 0.01f, -kLargeRange, kLargeRange, "1.0 で板 1 枚が 2m 四方");
+	changed |= DrawVec3Param("向き（回転・ラジアン）", p.initialRotate, p.initialRotateRandom, 0.01f, -kAngleRange, kAngleRange,
+		"カメラの方を向く設定のときは Z だけが効く");
+	changed |= DrawVec3Param("出る位置のずれ", p.initialOffset, p.initialOffsetRandom, 0.01f, -kLargeRange, kLargeRange,
+		"エミッタの位置からどれだけずらして出すか");
+	return changed;
+}
+
+bool ParticleEditor::DrawSectionMotion(EmitterAsset& emitter)
+{
+	ParticleUpdateModule& u = emitter.particleUpdate;
+	std::string summary;
+	if (u.velocityRandom.useRandom) { summary = "速度ランダム"; }
+	else if (IsZero(u.velocity)) { summary = "速度なし"; }
+	else { summary = Fmt("速度 (%.1f, %.1f, %.1f)", u.velocity.x, u.velocity.y, u.velocity.z); }
+	if (u.useGravity) { summary += " / 重力"; }
+	summary += FeatureSummary(ModuleSection::Motion, emitter);
+	if (!SectionHeader("動き", summary, "motion", kMotionColor, true)) { return false; }
+
+	bool changed = false;
+	changed |= DrawVec3Param("速度 (m/秒)", u.velocity, u.velocityRandom, 0.05f, -kLargeRange, kLargeRange, "Y が上方向");
+	changed |= ImGui::Checkbox("重力で落ちる", &u.useGravity);
+	changed |= DrawVec3Param("回る速さ (ラジアン/秒)", u.rotationSpeed, u.rotationRandom, 0.01f, -kSpeedRange, kSpeedRange, nullptr);
+	changed |= DrawVec3Param("大きくなる速さ (/秒)", u.scaleSpeed, u.scaleRandom, 0.01f, -kSpeedRange, kSpeedRange,
+		"マイナスで縮む。「寿命と変化」の大きさカーブを使うとそちらが優先");
+	changed |= DrawFeatures(ModuleSection::Motion, emitter);
+	return changed;
+}
+
+bool ParticleEditor::DrawSectionLook(EmitterAsset& emitter)
+{
+	EmitterSettingsModule& es = emitter.emitterSettings;
+	RenderModule& r = emitter.render;
+	const std::string& path = es.textureFilePath;
+	const std::string textureName = path.empty() ? "テクスチャなし" : std::filesystem::path(path).filename().string();
+	const int blendIndex = std::clamp(static_cast<int>(es.blendMode), 0, static_cast<int>(IM_ARRAYSIZE(kBlendNames)) - 1);
+	if (!SectionHeader("見た目", std::string(kBlendNames[blendIndex]) + " / " + textureName, "look", kLookColor, true)) {
+		return false;
+	}
+
+	bool changed = false;
 	changed |= DrawTextureCombo(emitter);
+	changed |= ImGui::ColorEdit4("色", &r.color.x);
+	int blend = static_cast<int>(es.blendMode);
+	if (ImGui::Combo("重ね方", &blend, kBlendNames, IM_ARRAYSIZE(kBlendNames))) {
+		es.blendMode = static_cast<BlendMode>(blend);
+		changed = true;
+	}
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("光・炎・火花は「加算」、煙・土ぼこりは「通常」が目安"); }
+	int shape = static_cast<int>(es.vertexType);
+	if (ImGui::Combo("形", &shape, kShapeNames, IM_ARRAYSIZE(kShapeNames))) {
+		es.vertexType = static_cast<MeshShape>(shape);
+		changed = true;
+	}
+	changed |= ImGui::Checkbox("いつもカメラの方を向く", &r.useBillboard);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると「向き」の回転どおりに置かれる（地面に沿うリングなど）"); }
+	changed |= ImGui::Checkbox("テクスチャを上下反転", &r.flipY);
+	return changed;
+}
+
+bool ParticleEditor::DrawSectionLifetime(EmitterAsset& emitter)
+{
+	ParticleUpdateModule& u = emitter.particleUpdate;
+	RenderModule& r = emitter.render;
+	int curves = 0;
+	curves += u.scaleCurve.IsActive() ? 1 : 0;
+	curves += r.colorCurve.IsActive() ? 1 : 0;
+	curves += r.colorGradient.IsActive() ? 1 : 0;
+	const std::string life = u.lifeTimeRandom.useRandom
+		? Fmt("寿命 %.2f〜%.2f秒", u.lifeTimeRandom.minValue, u.lifeTimeRandom.maxValue)
+		: Fmt("寿命 %.2f秒", u.lifeTime);
+	const std::string summary = life + (curves > 0 ? Fmt(" / 変化 %d 個", curves) : std::string());
+	if (!SectionHeader("寿命と変化", summary, "lifetime", kLifetimeColor, false)) { return false; }
+
+	bool changed = false;
+	changed |= DrawFloatParam("寿命 (秒)", u.lifeTime, u.lifeTimeRandom, 0.01f, 0.0f, kMaxLife,
+		"「範囲」にすると粒ごとに寿命がばらつき、消え方が自然になる");
+	ImGui::TextDisabled("下のカーブの横軸は「生まれてから消えるまで」(0〜1)");
+
+	const CurveEditor::Range multiplier;
+	changed |= DrawCurveField("大きさの変化（倍率）", emitter, u.scaleCurve, "scale", multiplier);
+	changed |= DrawCurveField("明るさ・不透明度の変化（倍率）", emitter, r.colorCurve, "color", multiplier);
+
+	ImGui::Spacing();
+	changed |= DrawColorGradient("gradient", r.colorGradient, r.color);
+	if (r.colorGradient.enabled) {
+		CurveEditor::Range unit;
+		unit.maxValue = 1.0f;
+		changed |= DrawCurveField("色の変わり方（進み具合）", emitter, r.gradientTimeCurve, "gradtime", unit);
+	}
+	ImGui::TextDisabled("※ 寿命に応じて自動でも薄くなります（1 - 経過割合）");
+	return changed;
+}
+
+// ===============================================
+// 追加機能：付いているものだけを出し、最後に「+ 機能を追加」
+// ===============================================
+bool ParticleEditor::DrawFeatures(ModuleSection section, EmitterAsset& emitter)
+{
+	const std::vector<Feature> features = FeaturesIn(section);
+	if (features.empty()) { return false; }
+
+	bool changed = false;
+	bool anyAvailable = false;
+	for (const Feature feature : features) {
+		if (!IsFeatureEnabled(emitter, feature)) {
+			anyAvailable = true;
+			continue;
+		}
+		const FeatureInfo& info = GetFeatureInfo(feature);
+		ImGui::PushID(info.id);
+		ImGui::Spacing();
+		ImGui::Separator();
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextColored(kFeatureTitleColor, "%s", info.label);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", info.description); }
+		ImGui::SameLine();
+		if (ImGui::SmallButton("外す")) {
+			RemoveFeature(emitter, feature);
+			changed = true;
+		}
+		else {
+			ImGui::Indent();
+			changed |= DrawFeatureBody(feature, emitter);
+			ImGui::Unindent();
+		}
+		ImGui::PopID();
+	}
+
+	ImGui::Spacing();
+	const std::string popupId = std::string("AddFeature##") + std::to_string(static_cast<int>(section));
+	ImGui::BeginDisabled(!anyAvailable);
+	if (ImGui::Button(("+ 機能を追加##" + popupId).c_str())) {
+		ImGui::OpenPopup(popupId.c_str());
+	}
+	ImGui::EndDisabled();
+	if (ImGui::BeginPopup(popupId.c_str())) {
+		for (const Feature feature : features) {
+			if (IsFeatureEnabled(emitter, feature)) { continue; }
+			const FeatureInfo& info = GetFeatureInfo(feature);
+			if (ImGui::Selectable(info.label, false, 0, ImVec2(kTemplateDescriptionOffset, 0.0f))) {
+				AddFeature(emitter, feature);
+				changed = true;
+			}
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", info.description);
+		}
+		ImGui::EndPopup();
+	}
+	return changed;
+}
+
+bool ParticleEditor::DrawFeatureBody(Feature feature, EmitterAsset& emitter)
+{
+	bool changed = false;
+	ParticleUpdateModule& u = emitter.particleUpdate;
+	switch (feature) {
+	case Feature::Drag: {
+		DragFeature& d = u.drag;
+		changed |= ImGui::DragFloat("強さ (/秒)", &d.strength, 0.05f, 0.0f, kMaxDrag, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("大きいほど早く止まる。重力で落ちるときは落ちる速さの上限にもなる"); }
+		ImGui::TextDisabled("1秒後に速さが %.0f%% になる", std::exp(-d.strength) * kPercent);
+		break;
+	}
+	case Feature::CurlNoise: {
+		CurlNoiseFeature& c = u.curlNoise;
+		changed |= ImGui::DragFloat("強さ", &c.strength, 0.05f, 0.0f, kMaxCurlStrength, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("流される速さ (m/秒)。「勢いをためる」がオンのときは加速度"); }
+		changed |= ImGui::DragFloat("細かさ", &c.frequency, 0.01f, kMinCurlFrequency, kMaxCurlFrequency, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("小さい: ゆったり大きくうねる\n大きい: 細かい渦がたくさんできる"); }
+		changed |= ImGui::DragFloat("模様の流れる速さ", &c.scrollSpeed, 0.01f, 0.0f, kMaxCurlScroll, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("渦の模様そのものが時間で変わる速さ。0 だと同じ場所では毎回同じ向きに流れる"); }
+		changed |= ImGui::Checkbox("勢いをためる（力として加える）", &c.asForce);
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("オフ: 流れに乗って動く（煙向き。暴れにくい）\nオン: 速度に足していく（荒々しい。空気抵抗と一緒に使うと安定する）");
+		}
+		const CurveEditor::Range multiplier;
+		changed |= DrawCurveField("強さの変化（倍率）", emitter, c.strengthCurve, "curlstrength", multiplier);
+		break;
+	}
+	case Feature::Count:
+		break;
+	}
+	return changed;
+}
+
+bool ParticleEditor::DrawCurveField(const char* label, EmitterAsset& emitter, Curve1D& curve, const char* key, const CurveEditor::Range& range)
+{
+	bool changed = false;
+	ImGui::PushID(key);
+	ImGui::TextUnformatted(label);
+	ImGui::SameLine();
+	ImGui::TextDisabled(curve.IsActive() ? "（使用中）" : "（未使用）");
+
+	const std::string fullKey = emitter.name + "|" + key;
+	const bool expanded = expandedCurve_ == fullKey;
+	if (DrawCurvePreview("##preview", curve, range, ImVec2(ImGui::GetContentRegionAvail().x, kCurvePreviewHeight))) {
+		expandedCurve_ = expanded ? std::string() : fullKey;
+		curveEditor_.ResetInteraction();
+	}
+	if (expandedCurve_ == fullKey) {
+		ImGui::Indent();
+		changed |= curveEditor_.Draw("editor", curve, range);
+		if (ImGui::SmallButton("閉じる")) { expandedCurve_.clear(); }
+		ImGui::Unindent();
+	}
+	ImGui::PopID();
 	return changed;
 }
 
@@ -568,6 +1138,14 @@ bool ParticleEditor::DrawTextureCombo(EmitterAsset& emitter)
 	const std::string current = path.empty() ? "(未設定: 既定テクスチャ)"
 		: (path.rfind(prefix, 0) == 0 ? path.substr(prefix.size()) : path);
 
+	// 今のテクスチャを小さく見せる
+	if (!path.empty()) {
+		if (const ImTextureID thumbnail = host_.GetTextureThumbnail(path)) {
+			ImGui::Image(thumbnail, ImVec2(kTexturePreviewSize, kTexturePreviewSize));
+			ImGui::SameLine();
+		}
+	}
+	ImGui::BeginGroup();
 	if (ImGui::BeginCombo("テクスチャ", current.c_str())) {
 		if (ImGui::Selectable("(未設定: 既定テクスチャ)", path.empty())) {
 			path.clear();
@@ -580,9 +1158,7 @@ bool ParticleEditor::DrawTextureCombo(EmitterAsset& emitter)
 				changed = true;
 			}
 			if (ImGui::IsItemHovered()) {
-				const ImTextureID thumbnail = host_.GetTextureThumbnail(fullPath);
-				if (thumbnail) {
-					constexpr float kThumbnailSize = 128.0f;
+				if (const ImTextureID thumbnail = host_.GetTextureThumbnail(fullPath)) {
 					ImGui::BeginTooltip();
 					ImGui::Image(thumbnail, ImVec2(kThumbnailSize, kThumbnailSize));
 					ImGui::EndTooltip();
@@ -591,70 +1167,9 @@ bool ParticleEditor::DrawTextureCombo(EmitterAsset& emitter)
 		}
 		ImGui::EndCombo();
 	}
-	ImGui::SameLine();
-	if (ImGui::SmallButton("更新")) { RefreshTextureList(); }
+	if (ImGui::SmallButton("一覧を更新")) { RefreshTextureList(); }
+	ImGui::EndGroup();
 	return changed;
-}
-
-// ===============================================
-// 下：タイムライン
-// ===============================================
-void ParticleEditor::DrawTimeline(const SystemAsset& system)
-{
-	// 全体の長さ：System の長さ。未設定ならスロットの終了時刻の最大
-	float length = system.duration;
-	if (!system.HasDuration()) {
-		length = 0.0f;
-		for (const EmitterSlot& s : system.emitters) {
-			length = (std::max)(length, s.startTime + (s.HasDuration() ? s.duration : kTimelineUnboundedBar));
-		}
-		if (length <= 0.0f) { length = kTimelineDefaultLength; }
-	}
-
-	const SystemInstance* instance =
-		(openedKind_ == AssetKind::System && openedName_ == system.name) ? world_->Find(previewHandle_) : nullptr;
-	ImGui::Text("%s   全体 %.2f 秒   現在 %.2f 秒", system.name.c_str(), length, instance ? instance->GetTime() : 0.0f);
-
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
-	const float width = ImGui::GetContentRegionAvail().x;
-	const float height = kTimelineRulerHeight + kTimelineRowHeight * static_cast<float>(system.emitters.size());
-	ImGui::Dummy(ImVec2(width, height));
-	const bool hovered = ImGui::IsItemHovered();
-	const ImVec2 mouse = ImGui::GetIO().MousePos;
-
-	ImDrawList* dl = ImGui::GetWindowDrawList();
-	dl->AddRectFilled(p0, ImVec2(p0.x + width, p0.y + height), kTimelineBgColor, kRowRounding);
-
-	const float pixelPerSec = width / length;
-	for (int sec = 0; static_cast<float>(sec) <= length; ++sec) {
-		const float tx = p0.x + sec * pixelPerSec;
-		dl->AddLine(ImVec2(tx, p0.y), ImVec2(tx, p0.y + height), kTimelineTickColor);
-		char label[16];
-		std::snprintf(label, sizeof(label), "%ds", sec);
-		dl->AddText(ImVec2(tx + 2.0f, p0.y + 2.0f), kTimelineTickTextColor, label);
-	}
-
-	const float maxX = p0.x + width;
-	for (size_t i = 0; i < system.emitters.size(); ++i) {
-		const EmitterSlot& s = system.emitters[i];
-		const float start = (std::min)(p0.x + s.startTime * pixelPerSec, maxX);
-		const float end = (std::min)(p0.x + (s.HasDuration() ? s.startTime + s.duration : length) * pixelPerSec, maxX);
-		const float top = p0.y + kTimelineRulerHeight + kTimelineRowHeight * i + kTimelineBarPadding;
-		const float bottom = top + kTimelineRowHeight - kTimelineBarPadding * 2.0f;
-		const ImU32 color = ImColor::HSV(kTimelineHueStep * static_cast<float>(i), 0.6f, 0.8f);
-		dl->AddRectFilled(ImVec2(start, top), ImVec2((std::max)(end, start + 4.0f), bottom), color, 3.0f);
-		dl->AddText(ImVec2(start + 4.0f, top + 2.0f), kTextColor, s.emitterName.c_str());
-
-		// 行クリックでそのエミッタを選択
-		if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mouse.y >= top && mouse.y <= bottom) {
-			SelectEmitter(s.emitterName, selectedModule_);
-		}
-	}
-
-	if (instance) {
-		const float cx = p0.x + (std::min)(instance->GetTime(), length) * pixelPerSec;
-		dl->AddLine(ImVec2(cx, p0.y), ImVec2(cx, p0.y + height), kTimelineCursorColor, 2.0f);
-	}
 }
 
 } // namespace jparticle::editor

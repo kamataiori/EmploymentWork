@@ -33,6 +33,10 @@ public:
 	// 発生中、または生きている粒子が残っているか
 	bool IsAlive() const { return playing_ || !particles_.empty(); }
 
+	// 描画するか（シミュレーションは続ける）。エディタの表示切り替え・ソロ表示用
+	void SetVisible(bool visible) { visible_ = visible; }
+	bool IsVisible() const { return visible_; }
+
 	// ----- 毎フレーム -----
 	void Update(float dt);
 
@@ -55,9 +59,12 @@ private:
 	Transform transform_{};
 	std::vector<Particle> particles_;
 	Random random_;
+	uint32_t noiseSeed_ = 0; // カールノイズの模様（インスタンスごとに変える）
 
 	float emitTimer_ = 0.0f;
+	float time_ = 0.0f;      // 生成からの経過時間（ノイズの模様を流すのに使う）
 	bool  playing_ = true;
+	bool  visible_ = true;
 };
 
 } // namespace jparticle

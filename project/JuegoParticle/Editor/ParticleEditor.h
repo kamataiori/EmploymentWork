@@ -2,6 +2,8 @@
 #include "IEditorHost.h"
 #include "EditorCamera.h"
 #include "CurveEditor.h"
+#include "EmitterTemplates.h"
+#include "EmitterFeatures.h"
 #include "../Core/AssetLibrary.h"
 #include "../Core/ParticleWorld.h"
 
@@ -9,6 +11,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -22,7 +25,13 @@ struct EditorConfig {
 
 // ===============================================
 // ParticleEditor
-// Niagara 風のパーティクルエディタ本体（ImGui）。シーンにもエンジンにも依存しない。
+// Niagara 風（System / Emitter / Module）のパーティクルエディタ本体（ImGui）。
+// シーンにもエンジンにも依存しない。
+//
+// 画面構成：
+//   左   … エフェクト（System）の木と、素材（Emitter 単体）の一覧
+//   中央 … ビューポート（上）とタイムライン（下：Emitter の一覧・表示切り替え・再生操作）
+//   右   … 選んだものの設定。Emitter はモジュールを縦に並べて全部見せる（要約つき）
 //
 // ホストの毎フレームの流れ：
 //   editor.Update(dt);
@@ -64,55 +73,58 @@ private:
 	// 自動テストから内部操作（保存・名前変更など）を直接呼ぶための窓口。製品コードでは使わない
 	friend class ParticleEditorTestAccess;
 
-	// 何を開いて / 選んでいるか
 	enum class AssetKind { None, System, Emitter };
 
-	// エミッタのモジュール（カードの行と Inspector の切り替えに使う）
-	enum class Module {
-		Settings,       // Emitter Settings（形状・ブレンド・テクスチャ）
-		EmitterSpawn,
-		ParticleSpawn,
-		ParticleUpdate,
-		Render,
-		Count,
+	// Undo の1単位（1回の編集で変わったアセットの前後）
+	struct AssetChange {
+		AssetKind kind = AssetKind::None;
+		std::string name;
+		std::string before;
+		std::string after;
 	};
+	using UndoEntry = std::vector<AssetChange>;
 
-	enum class BottomTab { Preview, Timeline, Curve };
-
-	// 編集中のカーブ
-	struct CurveTarget {
-		std::string emitterName;
-		enum class Kind { None, Scale, ColorIntensity, GradientTime } kind = Kind::None;
-	};
-
-	// ----- パネル -----
+	// ----- パネル（ParticleEditorPanels.cpp） -----
 	void DrawBrowserPanel(const ImVec2& pos, const ImVec2& size);
-	void DrawViewportPanel(const ImVec2& pos, const ImVec2& size);
-	void DrawOverviewPanel(const ImVec2& pos, const ImVec2& size);
+	void DrawTimelinePanel(const ImVec2& pos, const ImVec2& size);
 	void DrawInspectorPanel(const ImVec2& pos, const ImVec2& size);
-	void DrawBottomPanel(const ImVec2& pos, const ImVec2& size);
-	void DrawSplitters(const ImVec2& pos, const ImVec2& size);
-	void DrawStatusAndPopups();
-
-	// ----- Inspector の中身 -----
 	void DrawSystemInspector(SystemAsset& system);
 	void DrawEmitterInspector(EmitterAsset& emitter);
-	bool DrawModuleSettings(EmitterAsset& emitter);
-	bool DrawModuleEmitterSpawn(EmitterAsset& emitter);
-	bool DrawModuleParticleSpawn(EmitterAsset& emitter);
-	bool DrawModuleParticleUpdate(EmitterAsset& emitter);
-	bool DrawModuleRender(EmitterAsset& emitter);
+	void DrawSlotTiming(EmitterSlot& slot);
+	void DrawHints(const EmitterAsset& emitter);
+	bool DrawSectionSpawn(EmitterAsset& emitter);
+	bool DrawSectionInitial(EmitterAsset& emitter);
+	bool DrawSectionMotion(EmitterAsset& emitter);
+	bool DrawSectionLook(EmitterAsset& emitter);
+	bool DrawSectionLifetime(EmitterAsset& emitter);
+	bool DrawFeatures(ModuleSection section, EmitterAsset& emitter);  // 付いている追加機能と「+ 機能を追加」
+	bool DrawFeatureBody(Feature feature, EmitterAsset& emitter);
+	bool DrawCurveField(const char* label, EmitterAsset& emitter, Curve1D& curve, const char* key, const CurveEditor::Range& range);
 	bool DrawTextureCombo(EmitterAsset& emitter);
-	void DrawTimeline(const SystemAsset& system);
-	void DrawPreviewSettings();
-	void DrawCurveTab();
+	void DrawTemplatePicker(const char* popupId, bool addToOpenedSystem);
+	void DrawNewEffectPopup();
 
-	// ----- 操作 -----
+	// ----- 画面全体（ParticleEditor.cpp） -----
+	void DrawViewportPanel(const ImVec2& pos, const ImVec2& size);
+	void DrawSplitters(const ImVec2& pos, const ImVec2& size);
+	void DrawStatusAndPopups();
+	void DrawPreviewSettingsPopup();
+	void HandleShortcuts();
+
+	// ----- 開く・選ぶ・プレビュー -----
 	void Open(AssetKind kind, const std::string& name);
-	void SelectEmitter(const std::string& name, Module module);
+	void SelectSystemRoot();
+	void SelectSlot(int slotIndex);
 	void RestartPreview();
-	void CreateEmitter();
-	void CreateSystem();
+	void ApplyEmitterVisibility();
+	bool IsEmitterShown(const std::string& emitterName) const;
+
+	// ----- アセット操作（ParticleEditorAssets.cpp） -----
+	void CreateEmitter();                   // 白紙（シンプル）のエミッタを単体で作る
+	void CreateSystem();                    // 空の System を作る
+	std::string CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName);
+	void CreateEffectFromTemplate(const std::string& systemName, size_t templateIndex);
+	void AddEmitterToOpenedSystem(const std::string& emitterName);
 	void DuplicateEmitter(const std::string& name);
 	bool RenameEmitter(const std::string& oldName, const std::string& newName);
 	bool RenameSystem(const std::string& oldName, const std::string& newName);
@@ -121,15 +133,24 @@ private:
 	bool SaveEmitter(const std::string& name);
 	bool SaveSystem(const std::string& name);
 	void ReloadAll();
-	void OpenCurve(const std::string& emitterName, CurveTarget::Kind kind);
-	Curve1D* FindCurveTarget();
 
-	// ----- 未保存チェック -----
+	// ----- 未保存チェック（ParticleEditorAssets.cpp） -----
 	void TakeSnapshot(AssetKind kind, const std::string& name);
 	void ForgetSnapshot(AssetKind kind, const std::string& name);
 	bool IsDirty(AssetKind kind, const std::string& name) const;
 	void RefreshDirtyCache();
 
+	// ----- Undo / Redo（ParticleEditor.cpp） -----
+	void TrackUndo();          // 編集が確定したら（操作中でなければ）差分を記録する
+	void Undo();
+	void Redo();
+	void ResetUndoBaseline();  // 名前変更・削除・再読み込みなどの後に、差分の基準を取り直す
+	std::string Serialize(AssetKind kind, const std::string& name) const;
+	void Restore(AssetKind kind, const std::string& name, const std::string& text);
+
+	// ----- 補助 -----
+	SystemAsset* OpenedSystem();
+	EmitterSlot* SelectedSlot();
 	std::string MakeUniqueEmitterName(const std::string& base) const;
 	std::string MakeUniqueSystemName(const std::string& base) const;
 	std::vector<std::string> SystemsUsingEmitter(const std::string& emitterName) const;
@@ -142,16 +163,19 @@ private:
 	std::unique_ptr<ParticleWorld> world_;
 	EditorCamera camera_;
 	CurveEditor curveEditor_;
+	std::vector<EmitterTemplate> templates_;
 
 	// ----- 開いているもの / 選択 -----
-	AssetKind openedKind_ = AssetKind::None;
+	AssetKind openedKind_ = AssetKind::None;  // System を開いているか、Emitter を単体で開いているか
 	std::string openedName_;
-	AssetKind selectedKind_ = AssetKind::None;
+	AssetKind selectedKind_ = AssetKind::None; // 右に出しているもの
 	std::string selectedName_;
-	Module selectedModule_ = Module::Settings;
-	CurveTarget curveTarget_;
-	BottomTab requestedTab_ = BottomTab::Preview;
-	bool tabRequestPending_ = false;
+	int selectedSlot_ = -1;                    // System 内の何番目の Emitter か（-1 = System 外 / System 本体）
+	std::string expandedCurve_;                // 右で大きく開いているカーブ（"<emitter>|<種類>"）
+
+	// ----- タイムラインの表示切り替え（エミッタ名単位） -----
+	std::set<std::string> hiddenEmitters_;
+	std::string soloEmitter_;
 
 	// ----- プレビュー再生 -----
 	EffectHandle previewHandle_;
@@ -169,10 +193,18 @@ private:
 	std::map<std::string, bool> dirtyCache_;
 	float dirtyRefreshTimer_ = 0.0f;
 
+	// ----- Undo / Redo -----
+	std::vector<UndoEntry> undoStack_;
+	std::vector<UndoEntry> redoStack_;
+	std::map<std::string, std::string> undoBaseline_; // 最後に確定した状態（"E:name" / "S:name" → JSON）
+
 	// ----- 入力欄・ポップアップ -----
 	char browserFilter_[64] = {};
 	char renameBuffer_[128] = {};
 	std::string renameTargetName_;
+	char newEffectName_[128] = {};
+	int newEffectTemplate_ = 0;
+	bool requestNewEffect_ = false;
 	std::string pendingDeleteName_;
 	AssetKind pendingDeleteKind_ = AssetKind::None;
 	bool requestReloadConfirm_ = false;
@@ -182,10 +214,9 @@ private:
 	std::vector<std::string> textureFiles_;
 
 	// ----- レイアウト比率（スプリッタで変わる） -----
-	float browserRatio_ = 0.16f;     // 全幅に対する左（ブラウザ）の幅
-	float inspectorRatio_ = 0.26f;   // 全幅に対する右（インスペクタ）の幅
-	float viewportRatio_ = 0.62f;    // 中央列の上（ビューポート）の高さ
-	float bottomRatio_ = 0.30f;      // 全高に対する下パネルの高さ
+	float browserRatio_ = 0.17f;     // 全幅に対する左（ブラウザ）の幅
+	float inspectorRatio_ = 0.30f;   // 全幅に対する右（インスペクタ）の幅
+	float viewportRatio_ = 0.66f;    // 中央列の上（ビューポート）の高さ
 	int draggingSplitter_ = -1;
 };
 
