@@ -5,6 +5,8 @@
 #include <externals/imgui/imgui_internal.h>
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 #include "SrvManager.h"
 #include "PostEffectManager.h"
@@ -12,6 +14,7 @@
 #include "AbstractSceneFactory.h"
 #include "BaseScene.h"
 #include "PlayModeState.h"
+#include "JuegoParticle/Integration/JuegoEngine/ParticleEditorLauncher.h"
 
 // ================================================================
 //  初期化 / 終了
@@ -200,7 +203,65 @@ void EditorLayout::DrawMenuBar()
 		ImGui::EndMenu();
 	}
 
+	// Tools
+	DrawToolsMenu();
+
+	// 外部ツール起動の結果（数秒だけ表示）
+	constexpr double kToolStatusDuration = 4.0;
+	if (!toolStatus_.empty() && ImGui::GetTime() - toolStatusTime_ < kToolStatusDuration) {
+		ImGui::Separator();
+		ImGui::TextDisabled("%s", toolStatus_.c_str());
+	}
+
 	ImGui::EndMenuBar();
+}
+
+// ================================================================
+//  Tools メニュー（UE5 の Tools > Unreal Insights のように外部ツールを起動）
+// ================================================================
+
+void EditorLayout::DrawToolsMenu()
+{
+	if (!ImGui::BeginMenu("Tools")) {
+		return;
+	}
+
+	auto report = [this](const jparticle::juego::LaunchResult& result) {
+		toolStatus_ = result.message;
+		toolStatusTime_ = ImGui::GetTime();
+	};
+
+	const bool running = jparticle::juego::IsParticleEditorRunning();
+	if (ImGui::MenuItem(running ? "Particle Editor (起動中: 前面へ)" : "Particle Editor")) {
+		report(jparticle::juego::LaunchParticleEditor());
+	}
+
+	// アセットを指定して開く（ファイル名 = アセット名）
+	auto assetMenu = [&](const char* label, const char* directory) {
+		if (!ImGui::BeginMenu(label)) {
+			return;
+		}
+		std::error_code ec;
+		bool any = false;
+		for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
+			if (entry.path().extension() != ".json") {
+				continue;
+			}
+			any = true;
+			const std::string name = entry.path().stem().string();
+			if (ImGui::MenuItem(name.c_str())) {
+				report(jparticle::juego::LaunchParticleEditor(name));
+			}
+		}
+		if (!any) {
+			ImGui::TextDisabled("(なし)");
+		}
+		ImGui::EndMenu();
+	};
+	assetMenu("Particle Editor で System を開く", "Resources/ParticleSystem");
+	assetMenu("Particle Editor で Emitter を開く", "Resources/Particle");
+
+	ImGui::EndMenu();
 }
 
 // ================================================================

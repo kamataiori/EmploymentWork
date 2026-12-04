@@ -324,6 +324,16 @@ static ImGuiViewport* ImGui_ImplWin32_FindViewportByPlatformHandle(HWND hwnd)
     // We could use ImGui::FindViewportByPlatformHandle() but GetPropA() gets us closer to parallel multi-contexts,
     // until we can pass an explicit context to FindViewportByPlatformHandle().
     //return ImGui::FindViewportByPlatformHandle((void*)hwnd);
+
+    // [JuegoEngine patch] Windows owned by ANOTHER process running Dear ImGui (e.g. the game and
+    // ParticleEditorApp side by side) also carry an "IMGUI_VIEWPORT" property, but its value is a pointer
+    // into that other process. Dereferencing it crashes (read access violation) when the mouse hovers
+    // the other app's window, so only trust the property for windows owned by this process.
+    // NOTE: re-apply this patch when updating Dear ImGui.
+    DWORD window_process_id = 0;
+    ::GetWindowThreadProcessId(hwnd, &window_process_id);
+    if (window_process_id != ::GetCurrentProcessId())
+        return nullptr;
     return (ImGuiViewport*)::GetPropA(hwnd, "IMGUI_VIEWPORT");
 }
 

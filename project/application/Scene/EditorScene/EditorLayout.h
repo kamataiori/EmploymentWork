@@ -81,6 +81,9 @@ private:
 	/// <summary>メニューバー内: Scene メニュー</summary>
 	void DrawSceneMenu();
 
+	/// <summary>メニューバー内: Tools メニュー（外部ツールの起動）</summary>
+	void DrawToolsMenu();
+
 	/// <summary>DockSpaceを構築（初回のみレイアウトを設定）</summary>
 	void BuildDockSpace();
 
@@ -129,6 +132,11 @@ private:
 
 	// シーン切り替え予約
 	std::string requestedSceneName_;
+
+	// ---- Tools ----
+	// 外部ツール起動の結果メッセージ（メニューバー右に一定時間表示）
+	std::string toolStatus_;
+	double toolStatusTime_ = 0.0;
 
 	// ---- Stat FPS オーバーレイ用 ----
 	// MyGame から注入されるパフォーマンス統計
