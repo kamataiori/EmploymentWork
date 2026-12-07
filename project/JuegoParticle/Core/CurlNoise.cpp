@@ -57,8 +57,6 @@ const Vec3& CornerGradient(int x, int y, int z, uint32_t seed)
 	return kGradients[Hash(x, y, z, seed) % kGradientCount];
 }
 
-float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-
 float Fade(float t) { return t * t * t * (t * (t * kFadeA - kFadeB) + kFadeC); }
 
 float FadeDerivative(float t)

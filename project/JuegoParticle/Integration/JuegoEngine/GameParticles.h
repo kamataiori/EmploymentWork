@@ -14,6 +14,17 @@
 //   particles_->SetEmitting(aura_, true / false);                    // 出す / 止める
 //   particles_->SetTransform(aura_, t);                              // 追従
 //   particles_->Release(aura_);                                      // 手放す（デストラクタ等で）
+//
+// 再生ごとの上書き（色・大きさ・速さ・数の倍率）：
+//   EffectParams params; params.color = { 1, 0.3f, 0.3f, 1 }; params.size = 2.0f;
+//   particles_->PlaySystem("NS_Hit", transform, Lifetime::AutoRelease, params);
+//   particles_->SetParams(aura_, params);                            // 再生中に変える
+//
+// できごとを受け取る（エディタで「ゲームに知らせる」を付けた Emitter と、エフェクトの終了）：
+//   listener_ = particles_->AddEventListener([this](const EffectEvent& e) {
+//       if (e.tag == "Landing") { /* 着地音 */ }
+//   });
+//   particles_->RemoveEventListener(listener_);                     // 使い終わったら（デストラクタ等で）
 // ===============================================
 #include "../../Core/EffectHandle.h"
 #include "../../Core/ParticleWorld.h"
@@ -21,8 +32,11 @@
 #include "Transform.h"
 
 #include <chrono>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 class Camera;
 class DirectXCommon;
@@ -48,9 +62,9 @@ public:
 
 	// ----- 再生 -----
 	EffectHandle PlayEmitter(const std::string& name, const ::Transform& transform,
-		Lifetime lifetime = Lifetime::AutoRelease);
+		Lifetime lifetime = Lifetime::AutoRelease, const EffectParams& params = {});
 	EffectHandle PlaySystem(const std::string& name, const ::Transform& transform,
-		Lifetime lifetime = Lifetime::AutoRelease);
+		Lifetime lifetime = Lifetime::AutoRelease, const EffectParams& params = {});
 
 	// handle が再生中なら位置だけ更新し、終わっていれば新しく再生して handle に入れる。
 	// 旧 ParticleManager::EmitSystemByName と同じ「再生中は重ねて出さない」挙動
@@ -59,11 +73,23 @@ public:
 	// ----- 操作（無効なハンドルは何もしない） -----
 	void SetTransform(EffectHandle handle, const ::Transform& transform);
 	void SetEmitting(EffectHandle handle, bool emitting);
+	// 再生ごとの上書き値を変える（サブエミッタにも伝わる）
+	void SetParams(EffectHandle handle, const EffectParams& params);
 	bool IsAlive(EffectHandle handle) const;
 	// 発生を止め、残った粒子が消えたら自動で片付ける
 	void Release(EffectHandle handle);
 	// 即座に消す
 	void Destroy(EffectHandle handle);
+
+	// ----- できごと -----
+	// Update の最後に、そのフレームのできごとを登録順に渡す。
+	// 受け取り中に Add / Remove してもよい（Add したものは次のフレームから届く）
+	using EventListener = std::function<void(const EffectEvent&)>;
+	using ListenerId = uint32_t;
+	ListenerId AddEventListener(EventListener listener);
+	void RemoveEventListener(ListenerId id);
+	// 直前の Update のできごと（リスナーを使わずに読む場合）
+	const std::vector<EffectEvent>& GetEvents() const { return world_.GetEvents(); }
 
 	// ----- ホットリロード -----
 	// 有効なら Update の中で一定間隔（実時間）ごとに JSON の更新を確認し、変わったものを読み直す。
@@ -82,6 +108,14 @@ public:
 
 private:
 	void PollHotReload();
+	void DispatchEvents();
+
+	struct Listener {
+		ListenerId id = 0;
+		EventListener fn; // 外されたら空にして、次の配信の前に詰める
+	};
+	std::vector<Listener> listeners_;
+	ListenerId nextListenerId_ = 1;
 
 	AssetLibrary library_;
 	ParticleWorld world_;

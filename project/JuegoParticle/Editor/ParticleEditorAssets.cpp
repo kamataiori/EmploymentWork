@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <system_error>
 
 namespace jparticle::editor {
@@ -32,9 +34,39 @@ std::string KeyOf(bool isSystem, const std::string& name)
 std::string ParticleEditor::CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName)
 {
 	if (templateIndex >= templates_.size()) { return {}; }
-	EmitterAsset asset = templates_[templateIndex].asset;
+	const EmitterTemplate& source = templates_[templateIndex];
+
+	// 一緒に作る Emitter の名前を先に決める（suffix → 実際の名前）
+	std::map<std::string, std::string> helperNames;
+	for (const EmitterTemplateHelper& helper : source.helpers) {
+		const std::string name = MakeUniqueEmitterName(kEmitterNamePrefix + baseName + "_" + helper.suffix);
+		helperNames[helper.suffix] = name;
+		EmitterAsset reserved;
+		reserved.name = name;
+		library_.AddEmitter(reserved); // 次の名前決めで重ならないよう先に場所を取る
+	}
+	const auto resolve = [&](EmitterAsset& asset) {
+		for (SubEmitterEntry& entry : asset.subEmitters.entries) {
+			auto it = helperNames.find(entry.emitterName);
+			if (it != helperNames.end()) { entry.emitterName = it->second; }
+		}
+	};
+	for (const EmitterTemplateHelper& helper : source.helpers) {
+		EmitterAsset asset = helper.asset;
+		asset.name = helperNames[helper.suffix];
+		resolve(asset);
+		library_.AddEmitter(asset);
+	}
+
+	EmitterAsset asset = source.asset;
 	asset.name = MakeUniqueEmitterName(kEmitterNamePrefix + baseName);
+	resolve(asset);
 	library_.AddEmitter(asset);
+
+	// 移動距離だけで出すひな形は、エミッタが動かないとプレビューに何も出ない
+	if (asset.emitterSpawn.byDistance.enabled && asset.emitterSpawn.byDistance.distanceOnly) {
+		OnFeatureAdded(Feature::SpawnByDistance);
+	}
 	return asset.name;
 }
 
@@ -138,6 +170,12 @@ bool ParticleEditor::RenameEmitter(const std::string& oldName, const std::string
 			SaveSystem(systemName);
 		}
 	}
+	// サブエミッタとして参照している Emitter も同じく
+	for (const std::string& emitterName : EmittersUsingAsSub(newName)) {
+		if (emitterName != newName && fs::exists(library_.EmitterPath(emitterName), ec)) {
+			SaveEmitter(emitterName);
+		}
+	}
 
 	if (openedKind_ == AssetKind::Emitter && openedName_ == oldName) { openedName_ = newName; }
 	if (selectedKind_ == AssetKind::Emitter && selectedName_ == oldName) { selectedName_ = newName; }
@@ -186,6 +224,9 @@ bool ParticleEditor::RenameSystem(const std::string& oldName, const std::string&
 void ParticleEditor::DeleteEmitter(const std::string& name)
 {
 	if (!SystemsUsingEmitter(name).empty()) { return; }
+	for (const std::string& user : EmittersUsingAsSub(name)) {
+		if (user != name) { return; } // 自分自身を出しているだけなら消してよい
+	}
 	std::error_code ec;
 	fs::remove(library_.EmitterPath(name), ec);
 	library_.RemoveEmitter(name);
@@ -241,7 +282,8 @@ bool ParticleEditor::SaveEmitter(const std::string& name)
 		return false;
 	}
 	TakeSnapshot(AssetKind::Emitter, name);
-	SetStatus("保存しました: " + library_.EmitterPath(name).generic_string());
+	const int extra = SaveUnsavedDependencies({ name });
+	SetStatus("保存しました: " + library_.EmitterPath(name).generic_string() + DependencySuffix(extra));
 	return true;
 }
 
@@ -252,19 +294,67 @@ bool ParticleEditor::SaveSystem(const std::string& name)
 		return false;
 	}
 	TakeSnapshot(AssetKind::System, name);
-	SetStatus("保存しました: " + library_.SystemPath(name).generic_string());
+	std::vector<std::string> slots;
+	if (const auto system = library_.FindSystem(name)) {
+		for (const EmitterSlot& slot : system->emitters) { slots.push_back(slot.emitterName); }
+	}
+	const int extra = SaveUnsavedDependencies(slots, true);
+	SetStatus("保存しました: " + library_.SystemPath(name).generic_string() + DependencySuffix(extra));
 	return true;
+}
+
+int ParticleEditor::SaveUnsavedDependencies(const std::vector<std::string>& roots, bool includeRoots)
+{
+	// たどった Emitter（System のスロット・サブエミッタの先）のうち、
+	// まだファイルが無いもの（作ったばかり）だけ保存する。
+	// ファイルがあるものは編集途中かもしれないので勝手に上書きしない
+	std::set<std::string> visited;
+	std::vector<std::pair<std::string, bool>> stack;
+	for (const std::string& root : roots) { stack.push_back({ root, includeRoots }); }
+
+	int saved = 0;
+	std::error_code ec;
+	while (!stack.empty()) {
+		const auto [name, saveThis] = stack.back();
+		stack.pop_back();
+		if (!visited.insert(name).second) { continue; }
+		const auto emitter = library_.FindEmitter(name);
+		if (!emitter) { continue; }
+		if (saveThis && !fs::exists(library_.EmitterPath(name), ec) && library_.SaveEmitter(name)) {
+			TakeSnapshot(AssetKind::Emitter, name);
+			++saved;
+		}
+		if (emitter->subEmitters.enabled) {
+			for (const SubEmitterEntry& entry : emitter->subEmitters.entries) {
+				stack.push_back({ entry.emitterName, true });
+			}
+		}
+	}
+	return saved;
+}
+
+std::string ParticleEditor::DependencySuffix(int savedCount)
+{
+	return savedCount > 0 ? "（使っている新しい Emitter " + std::to_string(savedCount) + " 件も保存）" : std::string();
 }
 
 void ParticleEditor::SaveAll()
 {
-	int saved = 0;
+	// 1件の保存で使っている Emitter も一緒に保存されることがあるので、件数は前後の差で数える
+	const auto countDirty = [this]() {
+		int count = 0;
+		for (const std::string& name : library_.GetEmitterNames()) { count += IsDirty(AssetKind::Emitter, name) ? 1 : 0; }
+		for (const std::string& name : library_.GetSystemNames()) { count += IsDirty(AssetKind::System, name) ? 1 : 0; }
+		return count;
+	};
+	const int dirtyBefore = countDirty();
 	for (const std::string& name : library_.GetEmitterNames()) {
-		if (IsDirty(AssetKind::Emitter, name) && SaveEmitter(name)) { ++saved; }
+		if (IsDirty(AssetKind::Emitter, name)) { SaveEmitter(name); }
 	}
 	for (const std::string& name : library_.GetSystemNames()) {
-		if (IsDirty(AssetKind::System, name) && SaveSystem(name)) { ++saved; }
+		if (IsDirty(AssetKind::System, name)) { SaveSystem(name); }
 	}
+	const int saved = dirtyBefore - countDirty();
 	RefreshDirtyCache();
 	SetStatus(std::to_string(saved) + " 件保存しました");
 }
@@ -381,6 +471,57 @@ std::string ParticleEditor::MakeUniqueSystemName(const std::string& base) const
 		const std::string name = base + "_" + std::to_string(i);
 		if (!library_.FindSystem(name)) { return name; }
 	}
+}
+
+std::vector<ParticleEditor::AssetIssue> ParticleEditor::FindAssetIssues() const
+{
+	std::vector<AssetIssue> issues;
+	for (const std::string& name : library_.GetSystemNames()) {
+		const auto system = library_.FindSystem(name);
+		if (system->emitters.empty()) {
+			issues.push_back({ AssetKind::System, name, "Emitter が1つもありません（何も出ません）" });
+		}
+		for (const EmitterSlot& slot : system->emitters) {
+			if (!library_.FindEmitter(slot.emitterName)) {
+				issues.push_back({ AssetKind::System, name, "使っている Emitter が見つかりません: " + slot.emitterName });
+			}
+		}
+	}
+	std::error_code ec;
+	for (const std::string& name : library_.GetEmitterNames()) {
+		const auto emitter = library_.FindEmitter(name);
+		if (emitter->subEmitters.enabled) {
+			for (const SubEmitterEntry& entry : emitter->subEmitters.entries) {
+				if (entry.emitterName.empty()) {
+					issues.push_back({ AssetKind::Emitter, name, "サブエミッタの「出す Emitter」が選ばれていません" });
+				}
+				else if (!library_.FindEmitter(entry.emitterName)) {
+					issues.push_back({ AssetKind::Emitter, name, "サブエミッタの Emitter が見つかりません: " + entry.emitterName });
+				}
+			}
+		}
+		const std::string& texture = emitter->emitterSettings.textureFilePath;
+		if (!texture.empty() && !fs::exists(texture, ec)) {
+			issues.push_back({ AssetKind::Emitter, name, "テクスチャが見つかりません: " + texture });
+		}
+	}
+	return issues;
+}
+
+std::vector<std::string> ParticleEditor::EmittersUsingAsSub(const std::string& emitterName) const
+{
+	std::vector<std::string> result;
+	for (const std::string& name : library_.GetEmitterNames()) {
+		const auto emitter = library_.FindEmitter(name);
+		if (!emitter->subEmitters.enabled) { continue; }
+		for (const SubEmitterEntry& entry : emitter->subEmitters.entries) {
+			if (entry.emitterName == emitterName) {
+				result.push_back(name);
+				break;
+			}
+		}
+	}
+	return result;
 }
 
 std::vector<std::string> ParticleEditor::SystemsUsingEmitter(const std::string& emitterName) const

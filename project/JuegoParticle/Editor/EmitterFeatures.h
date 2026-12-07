@@ -24,6 +24,13 @@ enum class Feature {
 	SpawnShape,      // 発生の形
 	SpawnByDistance, // 移動距離ごとに発生
 	ColorRandom,     // 色ランダム
+	Vortex,          // 渦・引き寄せ
+	FloorCollision,  // 地面で跳ねる
+	SubEmitters,     // サブエミッタ
+	TimedBursts,     // 決まった時刻に出す
+	SpawnRateCurve,  // 時間で発生量を変える
+	Prewarm,         // 最初から満ちた状態で始める
+	Notify,          // ゲームに知らせる
 	Count,
 };
 

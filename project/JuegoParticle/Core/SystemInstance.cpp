@@ -1,14 +1,19 @@
 #include "SystemInstance.h"
 #include "AssetLibrary.h"
 
+#include <algorithm>
+#include <unordered_map>
+
 namespace jparticle {
 
 SystemInstance::SystemInstance(std::shared_ptr<const SystemAsset> asset, const AssetLibrary& library, uint32_t seed)
 	: asset_(std::move(asset))
+	, library_(&library)
+	, random_(seed)
 {
 	if (!asset_) { return; }
 
-	Random seeds(seed);
+	Random& seeds = random_;
 	slots_.reserve(asset_->emitters.size());
 	for (const EmitterSlot& slot : asset_->emitters) {
 		std::shared_ptr<const EmitterAsset> emitterAsset = library.FindEmitter(slot.emitterName);
@@ -33,9 +38,49 @@ void SystemInstance::SetTransform(const Transform& transform)
 	}
 }
 
+void SystemInstance::SetParams(const EffectParams& params)
+{
+	params_ = params;
+	for (SlotState& s : slots_) { s.emitter->SetParams(params); }
+	for (SubState& s : subs_) { s.emitter->SetParams(params); }
+}
+
+void SystemInstance::CollectNotifications(const EmitterInstance& emitter, float& cooldown, float dt)
+{
+	cooldown -= dt;
+	const EmitterAsset* asset = emitter.GetAsset();
+	if (!asset || !asset->notify.enabled) { return; }
+	const NotifyFeature& f = asset->notify;
+	for (const ParticleEvent& event : emitter.GetEvents()) {
+		if (cooldown > 0.0f) { return; }
+		EffectEvent out;
+		switch (event.type) {
+		case ParticleEventType::Spawned:
+			if (!f.onSpawn) { continue; }
+			out.type = EffectEventType::ParticleSpawned;
+			break;
+		case ParticleEventType::Died:
+			if (!f.onDeath) { continue; }
+			out.type = EffectEventType::ParticleDied;
+			break;
+		case ParticleEventType::HitFloor:
+			if (!f.onFloorHit) { continue; }
+			out.type = EffectEventType::ParticleHitFloor;
+			break;
+		}
+		out.effectName = asset_ ? asset_->name : std::string();
+		out.tag = f.tag;
+		out.position = event.position;
+		out.velocity = event.velocity;
+		notifications_.push_back(std::move(out));
+		cooldown = f.minInterval;
+	}
+}
+
 void SystemInstance::RewindSlots()
 {
 	time_ = 0.0f;
+	subs_.clear();
 	for (SlotState& s : slots_) {
 		s.played = false;
 		s.stopped = false;
@@ -91,7 +136,7 @@ bool SystemInstance::IsAlive() const
 		// 発生中 or 粒子が残っている
 		if (s.emitter->IsAlive()) { return true; }
 	}
-	return false;
+	return !subs_.empty();
 }
 
 void SystemInstance::Update(float dt)
@@ -107,6 +152,7 @@ void SystemInstance::Update(float dt)
 				if (setting.autoPlay) {
 					s.emitter->Reset();
 					s.emitter->Play();
+					s.emitter->Prewarm();
 				}
 				s.played = true;
 			}
@@ -133,8 +179,126 @@ void SystemInstance::Update(float dt)
 	}
 
 	// シミュレーションは停止中も回す（残った粒子を寿命まで動かす）
+	notifications_.clear();
 	for (SlotState& s : slots_) {
 		s.emitter->Update(dt);
+		CollectNotifications(*s.emitter, s.notifyCooldown, dt);
+	}
+
+	UpdateSubEmitters(dt);
+}
+
+void SystemInstance::UpdateSubEmitters(float dt)
+{
+	// ----- 既にあるサブエミッタ：ついていく・時間で止める・動かす -----
+	// ついていく相手の粒を ID で引けるようにする（相手ごとに1回だけ作る）
+	std::unordered_map<const EmitterInstance*, std::unordered_map<uint32_t, Vec3>> particlePositions;
+	for (SubState& s : subs_) {
+		if (s.parent) {
+			auto it = particlePositions.find(s.parent);
+			if (it == particlePositions.end()) {
+				auto& positions = particlePositions[s.parent];
+				for (const Particle& p : s.parent->GetParticles()) {
+					positions[p.id] = s.parent->ToWorld(p.position);
+				}
+				it = particlePositions.find(s.parent);
+			}
+			const auto found = it->second.find(s.parentParticleId);
+			if (found != it->second.end()) {
+				Transform t = s.emitter->GetTransform();
+				t.translate = found->second;
+				s.emitter->SetTransform(t);
+			}
+			else {
+				// 粒が消えた：発生を止め、残った粒が消えるのを待つ
+				s.emitter->Stop();
+				s.parent = nullptr;
+			}
+		}
+		if (s.stopTimer >= 0.0f) {
+			s.stopTimer -= dt;
+			if (s.stopTimer < 0.0f) { s.emitter->Stop(); }
+		}
+		s.emitter->SetVisible(s.root->IsVisible());
+		s.emitter->Update(dt);
+		CollectNotifications(*s.emitter, s.notifyCooldown, dt);
+	}
+
+	// ----- 今回のできごとから新しいサブエミッタを作る -----
+	std::vector<SubState> pending;
+	for (SlotState& s : slots_) {
+		SpawnSubEmitters(*s.emitter, s.emitter.get(), 1, pending);
+	}
+	for (const SubState& s : subs_) {
+		SpawnSubEmitters(*s.emitter, s.root, s.depth + 1, pending);
+	}
+
+	// ----- 終わったものを片付ける -----
+	const auto finished = [](const SubState& s) { return !s.parent && !s.emitter->IsAlive(); };
+	for (const SubState& s : subs_) {
+		if (!finished(s)) { continue; }
+		// 片付けるものについていっているサブエミッタは、相手を失う
+		for (SubState& other : subs_) {
+			if (other.parent == s.emitter.get()) {
+				other.parent = nullptr;
+				other.emitter->Stop();
+			}
+		}
+		for (SubState& other : pending) {
+			if (other.parent == s.emitter.get()) {
+				other.parent = nullptr;
+				other.emitter->Stop();
+			}
+		}
+	}
+	subs_.erase(std::remove_if(subs_.begin(), subs_.end(), finished), subs_.end());
+
+	for (SubState& s : pending) {
+		if (subs_.size() >= kMaxSubEmitters) { break; }
+		subs_.push_back(std::move(s));
+	}
+}
+
+void SystemInstance::SpawnSubEmitters(const EmitterInstance& source, const EmitterInstance* root, int depth, std::vector<SubState>& pending)
+{
+	const EmitterAsset* asset = source.GetAsset();
+	if (!asset || !asset->subEmitters.enabled || source.GetEvents().empty()) { return; }
+	if (depth > kMaxSubEmitterDepth || !library_) { return; }
+
+	for (const ParticleEvent& event : source.GetEvents()) {
+		for (const SubEmitterEntry& entry : asset->subEmitters.entries) {
+			const bool matches =
+				(entry.trigger == SubEmitterTrigger::OnDeath && event.type == ParticleEventType::Died) ||
+				(entry.trigger == SubEmitterTrigger::WhileAlive && event.type == ParticleEventType::Spawned) ||
+				(entry.trigger == SubEmitterTrigger::OnFloorHit && event.type == ParticleEventType::HitFloor);
+			if (!matches) { continue; }
+			if (subs_.size() + pending.size() >= kMaxSubEmitters) { return; }
+			if (entry.chance < 1.0f && random_.Range(0.0f, 1.0f) >= entry.chance) { continue; }
+
+			std::shared_ptr<const EmitterAsset> subAsset = library_->FindEmitter(entry.emitterName);
+			if (!subAsset) { continue; }
+			const bool repeats = subAsset->emitterSpawn.repeat || subAsset->emitterSpawn.byDistance.enabled;
+
+			SubState state;
+			state.emitter = std::make_unique<EmitterInstance>(std::move(subAsset), random_.NextSeed());
+			Transform t = transform_;
+			t.translate = event.position;
+			state.emitter->SetTransform(t);
+			state.emitter->SetInheritedVelocity(event.velocity * entry.inheritVelocity);
+			state.emitter->SetParams(params_);
+			state.emitter->SetVisible(root->IsVisible());
+			state.emitter->Play();
+			state.root = root;
+			state.depth = depth;
+			if (entry.trigger == SubEmitterTrigger::WhileAlive) {
+				state.parent = &source;
+				state.parentParticleId = event.particleId;
+			}
+			else if (repeats) {
+				state.stopTimer = entry.emitDuration;
+			}
+			pending.push_back(std::move(state));
+		}
 	}
 }
 

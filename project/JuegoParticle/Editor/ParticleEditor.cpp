@@ -32,6 +32,15 @@ constexpr float kTwoPi = kPi * 2.0f;
 constexpr float kMaxPreviewMoveRadius = 50.0f;
 constexpr float kMaxPreviewMoveSpeed = 5.0f;
 
+// ゲームからの上書き値のお試し
+constexpr float kMaxPreviewMultiplier = 10.0f;
+// プレビューで届いた通知の表示
+constexpr float kNoticeDisplayTime = 1.5f;
+constexpr size_t kMaxNotices = 6;
+const ImU32 kNoticeColor = IM_COL32(120, 230, 255, 255);
+// 問題チェックの件数表示
+const ImVec4 kIssueColor = ImVec4(1.0f, 0.55f, 0.3f, 1.0f);
+
 const char* const kSystemPrefix = "S:";
 const char* const kEmitterPrefix = "E:";
 
@@ -74,7 +83,11 @@ void ParticleEditor::Update(float dt)
 			}
 		}
 		world_->Update(previewDt);
+		CollectPreviewNotices();
 	}
+	for (PreviewNotice& n : previewNotices_) { n.timer -= dt; }
+	previewNotices_.erase(std::remove_if(previewNotices_.begin(), previewNotices_.end(),
+		[](const PreviewNotice& n) { return n.timer <= 0.0f; }), previewNotices_.end());
 
 	// 終わったら少し待って再生し直す
 	if (autoReplay_ && openedKind_ != AssetKind::None && !world_->Find(previewHandle_)) {
@@ -102,7 +115,26 @@ void ParticleEditor::Update(float dt)
 	dirtyRefreshTimer_ -= dt;
 	if (dirtyRefreshTimer_ <= 0.0f) {
 		RefreshDirtyCache();
+		issueCount_ = FindAssetIssues().size();
 		dirtyRefreshTimer_ = kDirtyRefreshInterval;
+	}
+}
+
+void ParticleEditor::CollectPreviewNotices()
+{
+	for (const EffectEvent& e : world_->GetEvents()) {
+		const char* what = nullptr;
+		switch (e.type) {
+		case EffectEventType::ParticleSpawned:  what = "生まれた"; break;
+		case EffectEventType::ParticleDied:     what = "消えた"; break;
+		case EffectEventType::ParticleHitFloor: what = "床に当たった"; break;
+		case EffectEventType::Finished:         break; // 再生し直すたびに出るので表示しない
+		}
+		if (!what) { continue; }
+		previewNotices_.push_back({ "ゲームに知らせる: \"" + e.tag + "\"（" + what + "）", kNoticeDisplayTime });
+	}
+	if (previewNotices_.size() > kMaxNotices) {
+		previewNotices_.erase(previewNotices_.begin(), previewNotices_.end() - kMaxNotices);
 	}
 }
 
@@ -261,6 +293,11 @@ void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
 		openedName_.empty() ? "（左からエフェクトを選ぶか「新規エフェクト」で作成）" : openedName_.c_str(),
 		previewParticleCount_, previewPaused_ ? "   [一時停止中]" : "");
 	dl->AddText(ImVec2(imageMin.x + 8.0f, imageMin.y + 6.0f), IM_COL32(255, 255, 255, 220), info);
+	float noticeY = imageMin.y + 6.0f + ImGui::GetTextLineHeightWithSpacing();
+	for (const PreviewNotice& n : previewNotices_) {
+		dl->AddText(ImVec2(imageMin.x + 8.0f, noticeY), kNoticeColor, n.text.c_str());
+		noticeY += ImGui::GetTextLineHeightWithSpacing();
+	}
 	dl->AddText(ImVec2(imageMin.x + 8.0f, imageMax.y - ImGui::GetTextLineHeight() - 6.0f), IM_COL32(200, 200, 200, 160),
 		"左ドラッグ: 回転   右ドラッグ: 移動   ホイール: ズーム");
 
@@ -286,6 +323,7 @@ void ParticleEditor::DrawStatusAndPopups()
 	}
 
 	DrawNewEffectPopup();
+	DrawIssuesPopup();
 
 	// 再読み込み確認
 	if (requestReloadConfirm_) {
@@ -310,10 +348,15 @@ void ParticleEditor::DrawStatusAndPopups()
 	}
 	if (ImGui::BeginPopupModal(deletePopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
 		const bool isEmitter = pendingDeleteKind_ == AssetKind::Emitter;
-		const std::vector<std::string> users = isEmitter ? SystemsUsingEmitter(pendingDeleteName_) : std::vector<std::string>{};
+		std::vector<std::string> users = isEmitter ? SystemsUsingEmitter(pendingDeleteName_) : std::vector<std::string>{};
+		if (isEmitter) {
+			for (const std::string& user : EmittersUsingAsSub(pendingDeleteName_)) {
+				if (user != pendingDeleteName_) { users.push_back(user + "（サブエミッタとして）"); }
+			}
+		}
 		ImGui::Text("%s \"%s\" を削除します。JSON ファイルも削除されます。", isEmitter ? "Emitter" : "エフェクト", pendingDeleteName_.c_str());
 		if (!users.empty()) {
-			ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "次のエフェクトが使用中のため削除できません：");
+			ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "次のエフェクト / Emitter が使用中のため削除できません：");
 			for (const std::string& u : users) { ImGui::BulletText("%s", u.c_str()); }
 		}
 		ImGui::BeginDisabled(!users.empty());
@@ -330,6 +373,38 @@ void ParticleEditor::DrawStatusAndPopups()
 		}
 		ImGui::EndPopup();
 	}
+}
+
+void ParticleEditor::DrawIssuesPopup()
+{
+	const char* popupId = "問題チェック###JPIssues";
+	if (requestIssues_) {
+		ImGui::OpenPopup(popupId);
+		requestIssues_ = false;
+	}
+	if (!ImGui::BeginPopup(popupId)) { return; }
+
+	const std::vector<AssetIssue> issues = FindAssetIssues();
+	issueCount_ = issues.size();
+	if (issues.empty()) {
+		ImGui::TextUnformatted("問題は見つかりませんでした");
+	}
+	else {
+		ImGui::TextColored(kIssueColor, "%zu 件の問題があります（クリックで開く）", issues.size());
+		for (size_t i = 0; i < issues.size(); ++i) {
+			const AssetIssue& issue = issues[i];
+			ImGui::PushID(static_cast<int>(i));
+			const std::string label = std::string(issue.kind == AssetKind::System ? "エフェクト " : "Emitter ") + issue.name;
+			if (ImGui::Selectable(label.c_str())) {
+				Open(issue.kind, issue.name);
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", issue.message.c_str());
+			ImGui::PopID();
+		}
+	}
+	ImGui::EndPopup();
 }
 
 void ParticleEditor::DrawPreviewSettingsPopup()
@@ -349,6 +424,24 @@ void ParticleEditor::DrawPreviewSettingsPopup()
 	if (moved) {
 		if (SystemInstance* instance = world_->Find(previewHandle_)) {
 			instance->SetTransform(CurrentPreviewTransform());
+		}
+	}
+	ImGui::SeparatorText("ゲームからの上書きを試す（保存されない）");
+	bool paramsChanged = false;
+	paramsChanged |= ImGui::ColorEdit4("色に掛ける", &previewParams_.color.x, ImGuiColorEditFlags_NoInputs);
+	paramsChanged |= ImGui::DragFloat("粒の大きさ (倍)", &previewParams_.size, 0.01f, 0.0f, kMaxPreviewMultiplier, "%.2f");
+	paramsChanged |= ImGui::DragFloat("出たときの速さ (倍)", &previewParams_.speed, 0.01f, 0.0f, kMaxPreviewMultiplier, "%.2f");
+	paramsChanged |= ImGui::DragFloat("出す数 (倍)", &previewParams_.count, 0.01f, 0.0f, kMaxPreviewMultiplier, "%.2f");
+	if (ImGui::Button("上書きを元に戻す")) {
+		previewParams_ = {};
+		paramsChanged = true;
+	}
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("ゲームでは PlaySystem / PlayEmitter の EffectParams、\n再生中は SetParams で同じことができます");
+	}
+	if (paramsChanged) {
+		if (SystemInstance* instance = world_->Find(previewHandle_)) {
+			instance->SetParams(previewParams_);
 		}
 	}
 	ImGui::SeparatorText("繰り返し");
@@ -421,10 +514,10 @@ void ParticleEditor::RestartPreview()
 	replayTimer_ = 0.0f;
 	previewHandle_ = {};
 	if (openedKind_ == AssetKind::System) {
-		previewHandle_ = world_->PlaySystem(openedName_, CurrentPreviewTransform());
+		previewHandle_ = world_->PlaySystem(openedName_, CurrentPreviewTransform(), Lifetime::AutoRelease, previewParams_);
 	}
 	else if (openedKind_ == AssetKind::Emitter) {
-		previewHandle_ = world_->PlayEmitter(openedName_, CurrentPreviewTransform());
+		previewHandle_ = world_->PlayEmitter(openedName_, CurrentPreviewTransform(), Lifetime::AutoRelease, previewParams_);
 	}
 	ApplyEmitterVisibility();
 }

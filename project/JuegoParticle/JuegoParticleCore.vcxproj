@@ -79,6 +79,7 @@
     <ClInclude Include="Core\Curve.h" />
     <ClInclude Include="Core\CurlNoise.h" />
     <ClInclude Include="Core\EffectHandle.h" />
+    <ClInclude Include="Core\EffectParams.h" />
     <ClInclude Include="Core\EmitterAsset.h" />
     <ClInclude Include="Core\EmitterInstance.h" />
     <ClInclude Include="Core\Particle.h" />

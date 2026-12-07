@@ -1,6 +1,8 @@
 #pragma once
 #include "ParticleMath.h"
 
+#include <cstdint>
+
 namespace jparticle {
 
 // ===============================================
@@ -21,6 +23,8 @@ struct Particle {
 
 	Vec4 color{ 1.0f, 1.0f, 1.0f, 1.0f };
 	Vec4 initialColor{ 1.0f, 1.0f, 1.0f, 1.0f }; // カーブ適用前の基準色
+
+	uint32_t id = 0;      // エミッタ内で一意（サブエミッタが「どの粒についていくか」に使う）
 
 	float life = 0.0f;    // 生存している時間
 	float maxLife = 1.0f; // 寿命

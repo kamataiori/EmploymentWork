@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace jparticle {
 
@@ -110,10 +111,99 @@ struct SpawnByDistanceFeature {
 	bool  distanceOnly = true;       // true: 時間では出さない（移動したときだけ）
 };
 
+// 決まった時刻に一度に出す（複数回）。付けている間は「一度に / 出し続ける / 間隔をあけて」の発生は使わない。
+// 最後の時刻を過ぎたら発生を終える
+struct TimedBurst {
+	static constexpr uint32_t kDefaultCount = 10;
+	float    time = 0.0f;           // 再生開始からの秒数
+	uint32_t count = kDefaultCount; // その時刻に出す数
+};
+struct TimedBurstsFeature {
+	bool enabled = false;
+	std::vector<TimedBurst> bursts;
+};
+
+// 時間で発生量を変える：再生開始からの時間（duration 秒を 0〜1 とみなす）→ 1回に出す数の倍率
+struct SpawnRateCurveFeature {
+	static constexpr float kDefaultDuration = 2.0f;
+	bool    enabled = false;
+	float   duration = kDefaultDuration; // カーブの横軸 0〜1 が何秒か
+	bool    loop = false;                // duration ごとにカーブを最初から繰り返す
+	Curve1D curve;
+};
+
+// 最初から満ちた状態で始める：再生開始時に time 秒ぶん先に進めておく（煙・オーラなど）
+struct PrewarmFeature {
+	static constexpr float kDefaultTime = 2.0f;
+	bool  enabled = false;
+	float time = kDefaultTime;
+};
+
 // 色ランダム：「色」と otherColor の間でランダムに決める
 struct ColorRandomFeature {
 	bool enabled = false;
 	Vec4 otherColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+};
+
+// 渦・引き寄せ：中心（エミッタ位置＋ずれ）のまわりを回し、中心へ引き寄せる（チャージ・竜巻・オーラ）
+struct VortexFeature {
+	static constexpr float kDefaultOrbitSpeed = 0.5f;
+
+	bool  enabled = false;
+	Vec3  centerOffset{};                   // 中心のエミッタからのずれ（m）
+	Vec3  axisTilt{};                       // 回る軸の傾き（度）。基準は上（+Y）
+	float orbitSpeed = kDefaultOrbitSpeed;  // 回る速さ（周/秒）。マイナスで逆回り
+	float pullSpeed = 0.0f;                 // 中心へ向かう速さ（m/秒）。マイナスで外へ押し出す
+	bool  killAtCenter = false;             // 中心に着いたら消す
+};
+
+// 地面で跳ねる：床（水平面）より下に行かないようにし、当たったら跳ね返す
+struct FloorCollisionFeature {
+	static constexpr float kDefaultBounce = 0.5f;
+	static constexpr float kDefaultFriction = 0.2f;
+
+	bool  enabled = false;
+	float height = 0.0f;                  // 床の高さ（m）
+	bool  relativeToEmitter = false;      // true: エミッタの高さからの相対 / false: ワールドの高さ
+	float bounce = kDefaultBounce;        // 跳ね返り（0 = 跳ねない、1 = 同じ速さで跳ねる）
+	float friction = kDefaultFriction;    // 当たるたびに横の速さを減らす割合（0〜1）
+	bool  killOnHit = false;              // 当たったら消す
+};
+
+// サブエミッタを出すきっかけ（値は JSON に整数で保存される。追加は末尾に）
+enum class SubEmitterTrigger : int {
+	OnDeath = 0,    // 粒が消えたとき、その場所で
+	WhileAlive = 1, // 粒が出ている間、粒についていく（粒が消えたら発生を止める）
+	OnFloorHit = 2, // 粒が床に当たったとき（「地面で跳ねる」が必要）
+	Count,
+};
+
+struct SubEmitterEntry {
+	static constexpr float kDefaultEmitDuration = 0.3f;
+
+	std::string emitterName;                        // 出す Emitter
+	SubEmitterTrigger trigger = SubEmitterTrigger::OnDeath;
+	float chance = 1.0f;                            // 出す確率（0〜1）
+	float inheritVelocity = 0.0f;                   // 粒の速度をどれだけ引き継ぐか（0〜1）
+	// 「出し続ける」Emitter をその場で出すときに発生を続ける時間（秒）。ついていく場合は使わない
+	float emitDuration = kDefaultEmitDuration;
+};
+
+// サブエミッタ：粒のできごと（消えた・床に当たった）や粒の位置で、別の Emitter を出す（花火・着弾後の煙）
+// ゲームに知らせる：粒のできごとを ParticleWorld::GetEvents でゲームへ渡す（着地音・効果音など）
+struct NotifyFeature {
+	static constexpr float kDefaultMinInterval = 0.05f;
+	bool        enabled = false;
+	std::string tag;                            // ゲーム側で見分ける名前
+	bool        onSpawn = false;                // 粒が生まれたとき
+	bool        onDeath = true;                 // 粒が消えたとき
+	bool        onFloorHit = false;             // 粒が床に当たったとき
+	float       minInterval = kDefaultMinInterval; // 同じ Emitter から続けて知らせる最短の間隔（秒）
+};
+
+struct SubEmitterFeature {
+	bool enabled = false;
+	std::vector<SubEmitterEntry> entries;
 };
 
 // ===============================================
@@ -138,6 +228,9 @@ struct EmitterSpawnModule {
 	// 追加機能
 	SpawnShapeFeature shape;
 	SpawnByDistanceFeature byDistance;
+	TimedBurstsFeature bursts;
+	SpawnRateCurveFeature rateCurve;
+	PrewarmFeature prewarm;
 };
 
 // --- Particle Spawn ---
@@ -166,10 +259,14 @@ struct ParticleUpdateModule {
 
 	// NormalizedAge に対するスケール倍率
 	Curve1D scaleCurve;
+	// NormalizedAge に対する動きの速さの倍率（速度そのものは変えず、進む量に掛ける）
+	Curve1D speedCurve;
 
 	// 追加機能
 	DragFeature drag;
 	CurlNoiseFeature curlNoise;
+	VortexFeature vortex;
+	FloorCollisionFeature floor;
 };
 
 // --- Render ---
@@ -202,6 +299,10 @@ struct EmitterAsset {
 	ParticleSpawnModule   particleSpawn;
 	ParticleUpdateModule  particleUpdate;
 	RenderModule          render;
+
+	// 追加機能
+	SubEmitterFeature     subEmitters;
+	NotifyFeature         notify;
 };
 
 } // namespace jparticle

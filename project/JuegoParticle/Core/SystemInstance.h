@@ -28,6 +28,10 @@ public:
 	void SetTransform(const Transform& transform);
 	const Transform& GetTransform() const { return transform_; }
 
+	// ----- 再生ごとの上書き値（全エミッタ・サブエミッタに伝える） -----
+	void SetParams(const EffectParams& params);
+	const EffectParams& GetParams() const { return params_; }
+
 	// ----- 再生制御 -----
 	void Play();  // 時間を 0 に戻して再生開始
 	void Stop();  // 時間を止め、全エミッタの発生を止める（既存粒子は残る）
@@ -46,14 +50,25 @@ public:
 	// ----- 毎フレーム -----
 	void Update(float dt);
 
+	// 直前の Update で「ゲームに知らせる」を付けた Emitter から出たできごと（handle は空。ParticleWorld が埋める）
+	const std::vector<EffectEvent>& GetNotifications() const { return notifications_; }
+
 	// ----- 参照 -----
 	const SystemAsset* GetAsset() const { return asset_.get(); }
 	float GetTime() const { return time_; }
 
-	// 描画側が全エミッタを走査するためのアクセサ
+	// 描画側が全エミッタを走査するためのアクセサ（System のスロットの Emitter）
 	size_t GetEmitterCount() const { return slots_.size(); }
 	const EmitterInstance& GetEmitter(size_t index) const { return *slots_[index].emitter; }
 	EmitterInstance& GetEmitter(size_t index) { return *slots_[index].emitter; }
+
+	// 再生中に生まれたサブエミッタ（描画・粒子数の集計用。スロットとは別に数える）
+	size_t GetSubEmitterCount() const { return subs_.size(); }
+	const EmitterInstance& GetSubEmitter(size_t index) const { return *subs_[index].emitter; }
+
+	// サブエミッタの上限（入れ子の深さ / 同時に存在できる数）
+	static constexpr int kMaxSubEmitterDepth = 3;
+	static constexpr size_t kMaxSubEmitters = 512;
 
 private:
 	struct SlotState {
@@ -61,12 +76,33 @@ private:
 		std::unique_ptr<EmitterInstance> emitter;
 		bool played = false;
 		bool stopped = false;
+		float notifyCooldown = 0.0f;
+	};
+
+	struct SubState {
+		std::unique_ptr<EmitterInstance> emitter;
+		const EmitterInstance* root = nullptr;   // 元をたどったスロットの Emitter（表示・非表示を合わせる）
+		const EmitterInstance* parent = nullptr; // ついていく相手（WhileAlive のときだけ。いなくなったら nullptr）
+		uint32_t parentParticleId = 0;
+		float stopTimer = -1.0f;                 // 0 以上なら、この秒数後に発生を止める
+		int depth = 1;
+		float notifyCooldown = 0.0f;
 	};
 
 	void RewindSlots();
+	void UpdateSubEmitters(float dt);
+	// emitter の今回のできごとのうち「ゲームに知らせる」ものを notifications_ に積む
+	void CollectNotifications(const EmitterInstance& emitter, float& cooldown, float dt);
+	// source の今回のできごとからサブエミッタを作って pending に積む
+	void SpawnSubEmitters(const EmitterInstance& source, const EmitterInstance* root, int depth, std::vector<SubState>& pending);
 
 	std::shared_ptr<const SystemAsset> asset_;
+	const AssetLibrary* library_ = nullptr;
+	Random random_;
 	std::vector<SlotState> slots_;
+	std::vector<SubState> subs_;
+	std::vector<EffectEvent> notifications_;
+	EffectParams params_;
 	Transform transform_{};
 	float time_ = 0.0f;
 	bool  playing_ = false;

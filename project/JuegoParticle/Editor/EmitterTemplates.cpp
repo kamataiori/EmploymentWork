@@ -40,6 +40,23 @@ DragFeature Drag(float strength)
 	return d;
 }
 
+Curve1D RampDown()
+{
+	// 出た瞬間が最大で、消えるときに 0（だんだん薄く / 小さく）
+	Curve1D c;
+	c.enabled = true;
+	c.keys = { { 0.0f, 1.0f }, { 1.0f, 0.0f } };
+	return c;
+}
+
+SubEmitterEntry SubEmitter(const std::string& helperSuffix, SubEmitterTrigger trigger)
+{
+	SubEmitterEntry e;
+	e.emitterName = helperSuffix;
+	e.trigger = trigger;
+	return e;
+}
+
 Curve1D FadeInOut()
 {
 	// 出だしでふわっと現れて、最後に消える
@@ -171,6 +188,114 @@ std::vector<EmitterTemplate> MakeEmitterTemplates(const std::string& textureDire
 		a.particleUpdate.useGravity = true;
 		a.render.color = { 0.5f, 0.8f, 1.0f, 1.0f };
 		templates.push_back({ "Fountain", "噴き上げ", "上に噴き出して落ちる（噴水・地面から湧く）", a });
+	}
+
+	// ----- 軌跡：動くものの後ろに残る光の帯 -----
+	{
+		EmitterAsset a;
+		a.emitterSettings.textureFilePath = circle;
+		a.emitterSettings.blendMode = BlendMode::Add;
+		a.emitterSpawn.byDistance.enabled = true;
+		a.emitterSpawn.byDistance.spacing = 0.08f;
+		a.particleSpawn.initialScale = { 0.3f, 0.3f, 0.3f };
+		a.particleUpdate.lifeTime = 0.5f;
+		a.particleUpdate.velocity = {};
+		a.particleUpdate.scaleCurve = RampDown();
+		a.render.color = { 0.5f, 0.85f, 1.0f, 1.0f };
+		a.render.colorCurve = RampDown();
+		templates.push_back({ "Trail", "軌跡", "動いた跡に残る光（剣の軌跡・弾の尾。エミッタを動かすと出る）", a });
+	}
+
+	// ----- 花火：打ち上がって、消えたところで弾ける -----
+	{
+		// 尾：打ち上がる玉についていき、通った跡に残る
+		EmitterAsset tail;
+		tail.emitterSettings.textureFilePath = circle;
+		tail.emitterSettings.blendMode = BlendMode::Add;
+		tail.emitterSpawn.byDistance.enabled = true;
+		tail.emitterSpawn.byDistance.spacing = 0.12f;
+		tail.particleSpawn.initialScale = { 0.12f, 0.12f, 0.12f };
+		tail.particleUpdate.lifeTime = 0.4f;
+		tail.particleUpdate.velocity = {};
+		tail.particleUpdate.scaleCurve = RampDown();
+		tail.render.color = { 1.0f, 0.8f, 0.45f, 1.0f };
+		tail.render.colorCurve = RampDown();
+
+		// 開く花：球の表面から外へ一斉に広がり、ゆっくり落ちる
+		EmitterAsset burst;
+		burst.emitterSettings.textureFilePath = circle;
+		burst.emitterSettings.blendMode = BlendMode::Add;
+		burst.emitterSpawn.count = 60;
+		burst.emitterSpawn.frequency = kImmediateDelay;
+		burst.emitterSpawn.repeat = false;
+		burst.emitterSpawn.shape.enabled = true;
+		burst.emitterSpawn.shape.shape = SpawnShape::SphereSurface;
+		burst.emitterSpawn.shape.radius = 0.1f;
+		burst.emitterSpawn.shape.outwardSpeed = 3.5f;
+		burst.emitterSpawn.shape.outwardSpeedRandom = Range(3.0f, 4.0f);
+		burst.particleSpawn.initialScale = { 0.18f, 0.18f, 0.18f };
+		burst.particleUpdate.velocity = {};
+		burst.particleUpdate.lifeTime = 1.3f;
+		burst.particleUpdate.lifeTimeRandom = Range(1.0f, 1.6f);
+		burst.particleUpdate.useGravity = true;
+		burst.particleUpdate.drag = Drag(2.0f);
+		burst.render.color = { 1.0f, 0.45f, 0.7f, 1.0f };
+		burst.render.colorRandom.enabled = true;
+		burst.render.colorRandom.otherColor = { 0.45f, 0.7f, 1.0f, 1.0f };
+		burst.render.colorCurve = RampDown();
+
+		// 玉：ときどき打ち上がる
+		const std::string tailSuffix = "Tail";
+		const std::string burstSuffix = "Burst";
+		EmitterAsset a;
+		a.emitterSettings.textureFilePath = circle;
+		a.emitterSettings.blendMode = BlendMode::Add;
+		a.emitterSpawn.count = 1;
+		a.emitterSpawn.frequency = 1.0f;
+		a.emitterSpawn.repeat = true;
+		a.particleSpawn.initialScale = { 0.25f, 0.25f, 0.25f };
+		a.particleUpdate.velocity = {};
+		// 約 2m の高さで弾ける（プレビューの初期カメラに収まる。速さ 6.5m/秒 で 0.6 秒）
+		a.particleUpdate.velocityRandom = Range({ -0.6f, 6.0f, -0.6f }, { 0.6f, 7.0f, 0.6f });
+		a.particleUpdate.useGravity = true;
+		a.particleUpdate.lifeTime = 0.6f;
+		a.render.color = { 1.0f, 0.85f, 0.6f, 1.0f };
+		a.subEmitters.enabled = true;
+		a.subEmitters.entries = {
+			SubEmitter(tailSuffix, SubEmitterTrigger::WhileAlive),
+			SubEmitter(burstSuffix, SubEmitterTrigger::OnDeath),
+		};
+		templates.push_back({ "Firework", "花火", "打ち上がって弾ける（尾と火花の Emitter も一緒に作る）", a,
+			{ { tailSuffix, tail }, { burstSuffix, burst } } });
+	}
+
+	// ----- チャージ：まわりから光が渦を巻いて中心へ集まる -----
+	{
+		EmitterAsset a;
+		a.emitterSettings.textureFilePath = circle;
+		a.emitterSettings.blendMode = BlendMode::Add;
+		a.emitterSpawn.count = 2;
+		a.emitterSpawn.frequency = 0.03f;
+		a.emitterSpawn.repeat = true;
+		a.emitterSpawn.shape.enabled = true;
+		a.emitterSpawn.shape.shape = SpawnShape::SphereSurface;
+		a.emitterSpawn.shape.radius = 2.0f;
+		a.emitterSpawn.shape.outwardSpeed = 0.0f;
+		a.particleSpawn.initialScale = { 0.15f, 0.15f, 0.15f };
+		a.particleUpdate.velocity = {};
+		a.particleUpdate.lifeTime = 1.5f;
+		a.particleUpdate.vortex.enabled = true;
+		a.particleUpdate.vortex.orbitSpeed = 0.4f;
+		a.particleUpdate.vortex.pullSpeed = 2.5f;
+		a.particleUpdate.vortex.killAtCenter = true;
+		// 溜めるほど激しくなる（2秒かけて出す量を 0.3 倍 → 1.5 倍に）
+		a.emitterSpawn.rateCurve.enabled = true;
+		a.emitterSpawn.rateCurve.duration = 2.0f;
+		a.emitterSpawn.rateCurve.curve.enabled = true;
+		a.emitterSpawn.rateCurve.curve.keys = { { 0.0f, 0.3f }, { 1.0f, 1.5f } };
+		a.render.color = { 0.55f, 0.8f, 1.0f, 1.0f };
+		a.render.colorCurve = FadeInOut();
+		templates.push_back({ "Charge", "チャージ", "まわりから渦を巻いて中心へ集まり、だんだん激しくなる（溜め・必殺技の前）", a });
 	}
 
 	// ----- 空：最小限（ゆっくり上る光の粒）から自分で作る -----

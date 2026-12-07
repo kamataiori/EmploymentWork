@@ -21,6 +21,13 @@ constexpr Vec3 kUp{ 0.0f, 1.0f, 0.0f };
 constexpr float kTwoPi = kPi * 2.0f;
 // 円すいの広がりの上限（度）。180 で全方向
 constexpr float kMaxConeAngle = 180.0f;
+// 渦：この距離まで近づいたら「中心に着いた」とみなす（m）
+constexpr float kVortexArriveDistance = 0.05f;
+// 床：跳ね返った縦の速さがこれ未満なら止める（重力で床の上を小刻みに跳ね続けないように）
+constexpr float kFloorRestSpeed = 0.3f;
+// 最初から満ちた状態で始める：先に進めるときの1歩（秒）と、歩数の上限（重くなりすぎないように）
+constexpr float kPrewarmStep = 1.0f / 30.0f;
+constexpr int   kMaxPrewarmSteps = 600;
 } // namespace
 
 EmitterInstance::EmitterInstance(std::shared_ptr<const EmitterAsset> asset, uint32_t seed)
@@ -34,7 +41,22 @@ void EmitterInstance::Play()
 {
 	playing_ = true;
 	emitTimer_ = 0.0f;
+	playTime_ = 0.0f;
+	burstsDoneUntil_ = -1.0f;
 	hasLastSpawnPosition_ = false;
+}
+
+void EmitterInstance::Prewarm()
+{
+	if (!asset_) { return; }
+	const PrewarmFeature& f = asset_->emitterSpawn.prewarm;
+	if (!f.enabled || f.time <= 0.0f) { return; }
+	const int steps = (std::min)(static_cast<int>(std::ceil(f.time / kPrewarmStep)), kMaxPrewarmSteps);
+	for (int i = 0; i < steps; ++i) {
+		Update(kPrewarmStep);
+	}
+	// 先に進めた間のできごとはゲームにもサブエミッタにも渡さない
+	events_.clear();
 }
 
 void EmitterInstance::Stop()
@@ -52,7 +74,9 @@ void EmitterInstance::Reset()
 
 void EmitterInstance::Update(float dt)
 {
+	events_.clear();
 	if (!asset_) { return; }
+	UpdateEventFlags();
 	time_ += dt;
 	UpdateSpawn(dt);
 	UpdateParticles(dt);
@@ -61,10 +85,44 @@ void EmitterInstance::Update(float dt)
 void EmitterInstance::SpawnBurst()
 {
 	if (!asset_) { return; }
-	const uint32_t count = asset_->emitterSpawn.count;
+	SpawnCount(ScaleCount(static_cast<float>(asset_->emitterSpawn.count)));
+}
+
+void EmitterInstance::SpawnCount(uint32_t count)
+{
 	particles_.reserve(particles_.size() + count);
 	for (uint32_t i = 0; i < count; ++i) {
-		particles_.push_back(MakeParticle(transform_.translate));
+		AddParticle(MakeParticle(transform_.translate));
+	}
+}
+
+uint32_t EmitterInstance::ScaleCount(float count)
+{
+	float scaled = count * (std::max)(params_.count, 0.0f);
+	const SpawnRateCurveFeature& rate = asset_->emitterSpawn.rateCurve;
+	if (rate.enabled && rate.duration > 0.0f) {
+		float t = playTime_ / rate.duration;
+		t = rate.loop ? t - std::floor(t) : (std::min)(t, 1.0f);
+		scaled *= (std::max)(rate.curve.Evaluate(t), 0.0f);
+	}
+	const float whole = std::floor(scaled);
+	const bool extra = random_.Range(0.0f, 1.0f) < scaled - whole;
+	return static_cast<uint32_t>(whole) + (extra ? 1u : 0u);
+}
+
+void EmitterInstance::UpdateTimedBursts()
+{
+	// 前のフレームから今までの間にある時刻の分を出す（同じ時刻は1回だけ）
+	float last = 0.0f;
+	for (const TimedBurst& b : asset_->emitterSpawn.bursts.bursts) {
+		if (b.time > burstsDoneUntil_ && b.time <= playTime_) {
+			SpawnCount(ScaleCount(static_cast<float>(b.count)));
+		}
+		last = (std::max)(last, b.time);
+	}
+	burstsDoneUntil_ = playTime_;
+	if (playTime_ >= last) {
+		playing_ = false;
 	}
 }
 
@@ -76,9 +134,14 @@ void EmitterInstance::UpdateSpawn(float dt)
 	}
 
 	const EmitterSpawnModule& spawn = asset_->emitterSpawn;
+	playTime_ += dt;
 	if (spawn.byDistance.enabled) {
 		SpawnAlongPath();
 		if (spawn.byDistance.distanceOnly) { return; }
+	}
+	if (spawn.bursts.enabled) {
+		UpdateTimedBursts();
+		return;
 	}
 	emitTimer_ += dt;
 
@@ -110,7 +173,13 @@ void EmitterInstance::SpawnAlongPath()
 		return;
 	}
 
-	const float spacing = (std::max)(asset_->emitterSpawn.byDistance.spacing, kMinSpawnSpacing);
+	// 数の倍率が大きいほど間隔を詰める
+	const float countScale = (std::max)(params_.count, 0.0f);
+	if (countScale <= 0.0f) {
+		lastSpawnPosition_ = current;
+		return;
+	}
+	const float spacing = (std::max)(asset_->emitterSpawn.byDistance.spacing / countScale, kMinSpawnSpacing);
 	const Vec3 delta = current - lastSpawnPosition_;
 	const float distance = Length(delta);
 	if (distance <= 0.0f) { return; }
@@ -125,7 +194,7 @@ void EmitterInstance::SpawnAlongPath()
 	float along = spacing - distanceSinceSpawn_;
 	int spawned = 0;
 	while (along <= distance && spawned < kMaxDistanceSpawnPerFrame) {
-		particles_.push_back(MakeParticle(lastSpawnPosition_ + delta * (along / distance)));
+		AddParticle(MakeParticle(lastSpawnPosition_ + delta * (along / distance)));
 		along += spacing;
 		++spawned;
 	}
@@ -177,6 +246,104 @@ void EmitterInstance::SampleShape(const SpawnShapeFeature& shape, Vec3& offset, 
 	direction = RotateEuler(RotateEuler(direction, tilt), transform_.rotate);
 }
 
+bool EmitterInstance::ApplyVortex(Particle& p, float dt, const Vec3& center, const Vec3& axis) const
+{
+	const VortexFeature& v = asset_->particleUpdate.vortex;
+
+	// 回す：中心を通る軸のまわりに位置を回し、速度の向きも一緒に回す（ずれが溜まらない）
+	if (v.orbitSpeed != 0.0f) {
+		const float angle = v.orbitSpeed * kTwoPi * dt;
+		p.position = center + RotateAroundAxis(p.position - center, axis, angle);
+		p.velocity = RotateAroundAxis(p.velocity, axis, angle);
+	}
+
+	// 引き寄せる：中心へ向かって pullSpeed で近づける（行き過ぎない）
+	const Vec3 toCenter = center - p.position;
+	const float distance = Length(toCenter);
+	if (v.pullSpeed != 0.0f && distance > 0.0f) {
+		const float step = v.pullSpeed * dt;
+		if (step >= distance) {
+			p.position = center;
+		}
+		else {
+			p.position += toCenter * (step / distance);
+		}
+	}
+
+	if (v.killAtCenter && Length(center - p.position) <= kVortexArriveDistance) {
+		return false;
+	}
+	return true;
+}
+
+void EmitterInstance::UpdateEventFlags()
+{
+	recordSpawn_ = recordDeath_ = recordFloorHit_ = false;
+	const NotifyFeature& notify = asset_->notify;
+	if (notify.enabled) {
+		recordSpawn_ = notify.onSpawn;
+		recordDeath_ = notify.onDeath;
+		recordFloorHit_ = notify.onFloorHit;
+	}
+	const SubEmitterFeature& sub = asset_->subEmitters;
+	if (!sub.enabled) { return; }
+	for (const SubEmitterEntry& e : sub.entries) {
+		switch (e.trigger) {
+		case SubEmitterTrigger::OnDeath:    recordDeath_ = true; break;
+		case SubEmitterTrigger::WhileAlive: recordSpawn_ = true; break;
+		case SubEmitterTrigger::OnFloorHit: recordFloorHit_ = true; break;
+		case SubEmitterTrigger::Count:      break;
+		}
+	}
+}
+
+void EmitterInstance::AddParticle(Particle p)
+{
+	p.id = nextParticleId_++;
+	if (nextParticleId_ == 0) { nextParticleId_ = 1; } // 0 は「なし」に使う
+	if (recordSpawn_) { RecordEvent(ParticleEventType::Spawned, p); }
+	particles_.push_back(p);
+}
+
+void EmitterInstance::RecordEvent(ParticleEventType type, const Particle& p)
+{
+	ParticleEvent e;
+	e.type = type;
+	e.particleId = p.id;
+	e.position = ToWorld(p.position);
+	e.velocity = p.velocity;
+	events_.push_back(e);
+}
+
+Vec3 EmitterInstance::ToWorld(const Vec3& position) const
+{
+	return (asset_ && asset_->emitterSpawn.useLocalSpace) ? position + transform_.translate : position;
+}
+
+bool EmitterInstance::ApplyFloor(Particle& p, float floorY, bool& hit) const
+{
+	hit = false;
+	if (p.position.y >= floorY) { return true; }
+
+	const FloorCollisionFeature& f = asset_->particleUpdate.floor;
+	// 静止中（重力で毎フレーム少しだけめり込む）の接触はできごとに数えない
+	hit = f.killOnHit || -p.velocity.y >= kFloorRestSpeed;
+	if (f.killOnHit) {
+		p.position.y = floorY;
+		return false;
+	}
+
+	p.position.y = floorY;
+	if (p.velocity.y < 0.0f) {
+		const float bounced = -p.velocity.y * std::clamp(f.bounce, 0.0f, 1.0f);
+		p.velocity.y = bounced < kFloorRestSpeed ? 0.0f : bounced;
+		const float keep = 1.0f - std::clamp(f.friction, 0.0f, 1.0f);
+		p.velocity.x *= keep;
+		p.velocity.z *= keep;
+	}
+	return true;
+}
+
 Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 {
 	const EmitterSpawnModule& spawn = asset_->emitterSpawn;
@@ -204,7 +371,7 @@ Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 	}
 	p.position = pos;
 
-	p.scale = random_.Pick(pSpawn.initialScaleRandom, pSpawn.initialScale);
+	p.scale = random_.Pick(pSpawn.initialScaleRandom, pSpawn.initialScale) * params_.size;
 	p.rotation = random_.Pick(pSpawn.initialRotateRandom, pSpawn.initialRotate);
 	p.color = asset_->render.color;
 	if (asset_->render.colorRandom.enabled) {
@@ -212,10 +379,11 @@ Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 	}
 	p.initialScale = p.scale;
 	p.initialColor = p.color;
+	p.color = Multiply(p.color, params_.color);
 
-	p.velocity = random_.Pick(update.velocityRandom, update.velocity) + outward;
+	p.velocity = (random_.Pick(update.velocityRandom, update.velocity) + outward) * params_.speed + inheritedVelocity_;
 	p.rotationSpeed = random_.Pick(update.rotationRandom, update.rotationSpeed);
-	p.scaleSpeed = random_.Pick(update.scaleRandom, update.scaleSpeed);
+	p.scaleSpeed = random_.Pick(update.scaleRandom, update.scaleSpeed) * params_.size;
 
 	p.life = 0.0f;
 	p.maxLife = random_.Pick(update.lifeTimeRandom, update.lifeTime);
@@ -227,6 +395,22 @@ void EmitterInstance::UpdateParticles(float dt)
 {
 	const ParticleUpdateModule& update = asset_->particleUpdate;
 	const RenderModule& render = asset_->render;
+	const bool localSpace = asset_->emitterSpawn.useLocalSpace;
+
+	// 渦の中心と軸（粒子と同じ座標系で。ローカル空間ならエミッタ基準）
+	Vec3 vortexCenter{};
+	Vec3 vortexAxis = kUp;
+	if (update.vortex.enabled) {
+		vortexCenter = RotateEuler(update.vortex.centerOffset, transform_.rotate);
+		if (!localSpace) { vortexCenter += transform_.translate; }
+		vortexAxis = RotateEuler(RotateEuler(kUp, update.vortex.axisTilt * kDegToRad), transform_.rotate);
+	}
+	// 床の高さ（粒子と同じ座標系で）
+	float floorY = 0.0f;
+	if (update.floor.enabled) {
+		const float worldFloor = update.floor.height + (update.floor.relativeToEmitter ? transform_.translate.y : 0.0f);
+		floorY = localSpace ? worldFloor - transform_.translate.y : worldFloor;
+	}
 
 	for (Particle& p : particles_) {
 		if (!p.active) { continue; }
@@ -234,6 +418,7 @@ void EmitterInstance::UpdateParticles(float dt)
 		p.life += dt;
 		if (p.life >= p.maxLife) {
 			p.active = false;
+			if (recordDeath_) { RecordEvent(ParticleEventType::Died, p); }
 			continue;
 		}
 		const float age = p.NormalizedAge();
@@ -251,7 +436,24 @@ void EmitterInstance::UpdateParticles(float dt)
 				flow = c;
 			}
 		}
-		p.position += (p.velocity + flow) * dt;
+		p.position += (p.velocity * update.speedCurve.Evaluate(age) + flow) * dt;
+		if (update.vortex.enabled && !ApplyVortex(p, dt, vortexCenter, vortexAxis)) {
+			p.active = false;
+			if (recordDeath_) { RecordEvent(ParticleEventType::Died, p); }
+			continue;
+		}
+		// 床は「動いた直後・今回の重力を足す前」に判定する。
+		// 重力の後だと、床で止まっている粒も毎フレーム少しだけ落ちる速さを持つため「当たった」と数えてしまう
+		if (update.floor.enabled) {
+			bool hit = false;
+			const bool alive = ApplyFloor(p, floorY, hit);
+			if (hit && recordFloorHit_) { RecordEvent(ParticleEventType::HitFloor, p); }
+			if (!alive) {
+				p.active = false;
+				if (recordDeath_) { RecordEvent(ParticleEventType::Died, p); }
+				continue;
+			}
+		}
 		if (update.useGravity) {
 			p.velocity.y += kGravity * dt;
 		}
@@ -280,7 +482,7 @@ void EmitterInstance::UpdateParticles(float dt)
 		if (render.colorCurve.IsActive()) {
 			color = color * render.colorCurve.Evaluate(age);
 		}
-		p.color = color;
+		p.color = Multiply(color, params_.color);
 	}
 
 	// 死んだ粒子をまとめて削除

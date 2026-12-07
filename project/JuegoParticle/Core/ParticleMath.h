@@ -29,6 +29,13 @@ inline Vec3 operator-(const Vec3& a, const Vec3& b) { return { a.x - b.x, a.y - 
 inline Vec3 operator*(const Vec3& a, float s) { return { a.x * s, a.y * s, a.z * s }; }
 inline Vec3& operator+=(Vec3& a, const Vec3& b) { a.x += b.x; a.y += b.y; a.z += b.z; return a; }
 
+inline float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+inline Vec3 Cross(const Vec3& a, const Vec3& b)
+{
+	return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
 inline float Length(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 
 // 長さ 0 のときは fallback を返す
@@ -60,7 +67,17 @@ inline Vec3 RotateEuler(const Vec3& v, const Vec3& rotate)
 	return r;
 }
 
+// 単位ベクトル axis のまわりに angle（ラジアン）回す（ロドリゲスの回転公式）
+inline Vec3 RotateAroundAxis(const Vec3& v, const Vec3& axis, float angle)
+{
+	const float c = std::cos(angle);
+	const float s = std::sin(angle);
+	return v * c + Cross(axis, v) * s + axis * (Dot(axis, v) * (1.0f - c));
+}
+
 inline Vec4 operator*(const Vec4& a, float s) { return { a.x * s, a.y * s, a.z * s, a.w * s }; }
+// 成分ごとの掛け算（色の乗算）
+inline Vec4 Multiply(const Vec4& a, const Vec4& b) { return { a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w }; }
 
 inline Vec4 Lerp(const Vec4& a, const Vec4& b, float t)
 {

@@ -154,6 +154,26 @@ void WriteFeatures(json& pu, const ParticleUpdateModule& u)
 			{ "strengthCurve", ToJson(c.strengthCurve) },
 		};
 	}
+	if (u.vortex.enabled) {
+		const VortexFeature& v = u.vortex;
+		pu["vortex"] = {
+			{ "centerOffset", ToJson(v.centerOffset) },
+			{ "axisTilt", ToJson(v.axisTilt) },
+			{ "orbitSpeed", v.orbitSpeed },
+			{ "pullSpeed", v.pullSpeed },
+			{ "killAtCenter", v.killAtCenter },
+		};
+	}
+	if (u.floor.enabled) {
+		const FloorCollisionFeature& f = u.floor;
+		pu["floor"] = {
+			{ "height", f.height },
+			{ "relativeToEmitter", f.relativeToEmitter },
+			{ "bounce", f.bounce },
+			{ "friction", f.friction },
+			{ "killOnHit", f.killOnHit },
+		};
+	}
 }
 
 void ReadFeatures(const json& pu, ParticleUpdateModule& u)
@@ -169,6 +189,22 @@ void ReadFeatures(const json& pu, ParticleUpdateModule& u)
 		u.curlNoise.scrollSpeed = c->value("scrollSpeed", CurlNoiseFeature::kDefaultScrollSpeed);
 		u.curlNoise.asForce = c->value("asForce", false);
 		u.curlNoise.strengthCurve = ReadCurve(*c, "strengthCurve");
+	}
+	if (const json* v = FindObject(pu, "vortex")) {
+		u.vortex.enabled = true;
+		u.vortex.centerOffset = ReadVec3(*v, "centerOffset", Vec3{});
+		u.vortex.axisTilt = ReadVec3(*v, "axisTilt", Vec3{});
+		u.vortex.orbitSpeed = v->value("orbitSpeed", VortexFeature::kDefaultOrbitSpeed);
+		u.vortex.pullSpeed = v->value("pullSpeed", 0.0f);
+		u.vortex.killAtCenter = v->value("killAtCenter", false);
+	}
+	if (const json* f = FindObject(pu, "floor")) {
+		u.floor.enabled = true;
+		u.floor.height = f->value("height", 0.0f);
+		u.floor.relativeToEmitter = f->value("relativeToEmitter", false);
+		u.floor.bounce = f->value("bounce", FloorCollisionFeature::kDefaultBounce);
+		u.floor.friction = f->value("friction", FloorCollisionFeature::kDefaultFriction);
+		u.floor.killOnHit = f->value("killOnHit", false);
 	}
 }
 
@@ -196,6 +232,23 @@ void WriteSpawnFeatures(json& sp, const EmitterSpawnModule& s)
 	if (s.byDistance.enabled) {
 		sp["byDistance"] = { { "spacing", s.byDistance.spacing }, { "distanceOnly", s.byDistance.distanceOnly } };
 	}
+	if (s.bursts.enabled) {
+		json list = json::array();
+		for (const TimedBurst& b : s.bursts.bursts) {
+			list.push_back({ { "time", b.time }, { "count", b.count } });
+		}
+		sp["bursts"] = list;
+	}
+	if (s.rateCurve.enabled) {
+		sp["rateCurve"] = {
+			{ "duration", s.rateCurve.duration },
+			{ "loop", s.rateCurve.loop },
+			{ "curve", ToJson(s.rateCurve.curve) },
+		};
+	}
+	if (s.prewarm.enabled) {
+		sp["prewarm"] = { { "time", s.prewarm.time } };
+	}
 }
 
 void ReadSpawnFeatures(const json& sp, EmitterSpawnModule& s)
@@ -214,6 +267,26 @@ void ReadSpawnFeatures(const json& sp, EmitterSpawnModule& s)
 		s.byDistance.spacing = d->value("spacing", SpawnByDistanceFeature::kDefaultSpacing);
 		s.byDistance.distanceOnly = d->value("distanceOnly", true);
 	}
+	if (auto it = sp.find("bursts"); it != sp.end() && it->is_array()) {
+		s.bursts.enabled = true;
+		for (const json& b : *it) {
+			if (!b.is_object()) { continue; }
+			TimedBurst burst;
+			burst.time = b.value("time", 0.0f);
+			burst.count = b.value("count", TimedBurst::kDefaultCount);
+			s.bursts.bursts.push_back(burst);
+		}
+	}
+	if (const json* r = FindObject(sp, "rateCurve")) {
+		s.rateCurve.enabled = true;
+		s.rateCurve.duration = r->value("duration", SpawnRateCurveFeature::kDefaultDuration);
+		s.rateCurve.loop = r->value("loop", false);
+		s.rateCurve.curve = ReadCurve(*r, "curve");
+	}
+	if (const json* w = FindObject(sp, "prewarm")) {
+		s.prewarm.enabled = true;
+		s.prewarm.time = w->value("time", PrewarmFeature::kDefaultTime);
+	}
 }
 
 void WriteRenderFeatures(json& r, const RenderModule& m)
@@ -228,6 +301,47 @@ void ReadRenderFeatures(const json& r, RenderModule& m)
 	if (const json* c = FindObject(r, "colorRandom")) {
 		m.colorRandom.enabled = true;
 		m.colorRandom.otherColor = ReadVec4(*c, "otherColor", m.colorRandom.otherColor);
+	}
+}
+
+SubEmitterTrigger ToSubEmitterTrigger(int value)
+{
+	if (value < 0 || value >= static_cast<int>(SubEmitterTrigger::Count)) {
+		return SubEmitterTrigger::OnDeath;
+	}
+	return static_cast<SubEmitterTrigger>(value);
+}
+
+void WriteSubEmitters(json& j, const SubEmitterFeature& f)
+{
+	if (!f.enabled) { return; }
+	json entries = json::array();
+	for (const SubEmitterEntry& e : f.entries) {
+		entries.push_back({
+			{ "emitter", e.emitterName },
+			{ "trigger", static_cast<int>(e.trigger) },
+			{ "chance", e.chance },
+			{ "inheritVelocity", e.inheritVelocity },
+			{ "emitDuration", e.emitDuration },
+		});
+	}
+	j["subEmitters"] = entries;
+}
+
+void ReadSubEmitters(const json& j, SubEmitterFeature& f)
+{
+	auto it = j.find("subEmitters");
+	if (it == j.end() || !it->is_array()) { return; }
+	f.enabled = true;
+	for (const json& e : *it) {
+		if (!e.is_object()) { continue; }
+		SubEmitterEntry entry;
+		entry.emitterName = e.value("emitter", std::string());
+		entry.trigger = ToSubEmitterTrigger(e.value("trigger", static_cast<int>(SubEmitterTrigger::OnDeath)));
+		entry.chance = e.value("chance", 1.0f);
+		entry.inheritVelocity = e.value("inheritVelocity", 0.0f);
+		entry.emitDuration = e.value("emitDuration", SubEmitterEntry::kDefaultEmitDuration);
+		f.entries.push_back(entry);
 	}
 }
 
@@ -306,6 +420,10 @@ std::string SerializeEmitter(const EmitterAsset& a)
 	if (pu.lifeTimeRandom.useRandom) {
 		j["particleUpdate"]["lifeTimeRandom"] = ToJson(pu.lifeTimeRandom);
 	}
+	// 新しく増えたカーブは使ったときだけ書く（使っていないファイルの中身を変えない）
+	if (pu.speedCurve.enabled || !pu.speedCurve.keys.empty()) {
+		j["particleUpdate"]["speedCurve"] = ToJson(pu.speedCurve);
+	}
 	WriteFeatures(j["particleUpdate"], pu);
 
 	const RenderModule& r = a.render;
@@ -318,6 +436,17 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "gradientTimeCurve", ToJson(r.gradientTimeCurve) },
 	};
 	WriteRenderFeatures(j["render"], r);
+	WriteSubEmitters(j, a.subEmitters);
+	if (a.notify.enabled) {
+		const NotifyFeature& n = a.notify;
+		j["notify"] = {
+			{ "tag", n.tag },
+			{ "onSpawn", n.onSpawn },
+			{ "onDeath", n.onDeath },
+			{ "onFloorHit", n.onFloorHit },
+			{ "minInterval", n.minInterval },
+		};
+	}
 
 	return j.dump(kJsonIndent);
 }
@@ -374,6 +503,7 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.particleUpdate.scaleRandom = ReadRandom(puSrc, "scaleRandom");
 		a.particleUpdate.useGravity = puSrc.value("useGravity", puDefault.useGravity);
 		a.particleUpdate.scaleCurve = ReadCurve(puSrc, "scaleCurve");
+		a.particleUpdate.speedCurve = ReadCurve(puSrc, "speedCurve");
 		a.particleUpdate.lifeTimeRandom = ReadRandom1(puSrc, "lifeTimeRandom");
 		ReadFeatures(puSrc, a.particleUpdate);
 
@@ -387,6 +517,15 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.render.colorGradient = ReadGradient(rSrc, "colorGradient");
 		a.render.gradientTimeCurve = ReadCurve(rSrc, "gradientTimeCurve");
 		ReadRenderFeatures(rSrc, a.render);
+		ReadSubEmitters(j, a.subEmitters);
+		if (const json* n = FindObject(j, "notify")) {
+			a.notify.enabled = true;
+			a.notify.tag = n->value("tag", std::string());
+			a.notify.onSpawn = n->value("onSpawn", false);
+			a.notify.onDeath = n->value("onDeath", true);
+			a.notify.onFloorHit = n->value("onFloorHit", false);
+			a.notify.minInterval = n->value("minInterval", NotifyFeature::kDefaultMinInterval);
+		}
 
 		out = std::move(a);
 		return true;

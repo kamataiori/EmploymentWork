@@ -110,7 +110,10 @@ private:
 	void DrawSplitters(const ImVec2& pos, const ImVec2& size);
 	void DrawStatusAndPopups();
 	void DrawPreviewSettingsPopup();
+	void DrawIssuesPopup();
 	void HandleShortcuts();
+	// プレビューで届いた「ゲームに知らせる」のできごとを、ビューポートに少しの間出す
+	void CollectPreviewNotices();
 
 	// ----- 開く・選ぶ・プレビュー -----
 	void Open(AssetKind kind, const std::string& name);
@@ -150,12 +153,26 @@ private:
 	std::string Serialize(AssetKind kind, const std::string& name) const;
 	void Restore(AssetKind kind, const std::string& name, const std::string& text);
 
+	// ----- 問題チェック（ParticleEditorAssets.cpp） -----
+	// 壊れた参照（無い Emitter を使っている System・サブエミッタ）や見つからないテクスチャ
+	struct AssetIssue {
+		AssetKind kind = AssetKind::None;
+		std::string name;    // 問題のあるアセット（クリックで開く）
+		std::string message;
+	};
+	std::vector<AssetIssue> FindAssetIssues() const;
+
 	// ----- 補助 -----
 	SystemAsset* OpenedSystem();
 	EmitterSlot* SelectedSlot();
 	std::string MakeUniqueEmitterName(const std::string& base) const;
 	std::string MakeUniqueSystemName(const std::string& base) const;
 	std::vector<std::string> SystemsUsingEmitter(const std::string& emitterName) const;
+	std::vector<std::string> EmittersUsingAsSub(const std::string& emitterName) const;  // サブエミッタとして使っている Emitter
+	// roots から使われている Emitter（スロット・サブエミッタの先）のうち、まだファイルが無いものを保存する。
+	// includeRoots = false なら roots 自身は保存しない。保存した件数を返す
+	int SaveUnsavedDependencies(const std::vector<std::string>& roots, bool includeRoots = false);
+	static std::string DependencySuffix(int savedCount);
 	void RefreshTextureList();
 	void SetStatus(const std::string& message);
 
@@ -194,11 +211,20 @@ private:
 	float previewMoveRadius_ = 2.0f;   // m
 	float previewMoveSpeed_ = 0.5f;    // 周/秒
 	float previewMoveAngle_ = 0.0f;    // ラジアン
+	// ゲームからの上書き値のお試し（保存しない）
+	EffectParams previewParams_;
+	struct PreviewNotice {
+		std::string text;
+		float timer = 0.0f; // 残り表示時間（秒）
+	};
+	std::vector<PreviewNotice> previewNotices_;
 
 	// ----- 未保存チェック用（"E:name" / "S:name" → 保存時の JSON） -----
 	std::map<std::string, std::string> savedSnapshots_;
 	std::map<std::string, bool> dirtyCache_;
 	float dirtyRefreshTimer_ = 0.0f;
+	size_t issueCount_ = 0;            // 問題チェックの件数（未保存チェックと同じ間隔で数え直す）
+	bool requestIssues_ = false;
 
 	// ----- Undo / Redo -----
 	std::vector<UndoEntry> undoStack_;

@@ -11,17 +11,19 @@ ParticleWorld::ParticleWorld(const AssetLibrary& library)
 {
 }
 
-EffectHandle ParticleWorld::PlaySystem(const std::string& systemName, const Transform& transform, Lifetime lifetime)
+EffectHandle ParticleWorld::PlaySystem(const std::string& systemName, const Transform& transform, Lifetime lifetime,
+	const EffectParams& params)
 {
 	std::shared_ptr<const SystemAsset> asset = library_.FindSystem(systemName);
 	if (!asset) {
 		library_.Log("[jparticle] PlaySystem : system not found : " + systemName);
 		return {};
 	}
-	return Spawn(std::move(asset), transform, lifetime);
+	return Spawn(std::move(asset), transform, lifetime, params);
 }
 
-EffectHandle ParticleWorld::PlayEmitter(const std::string& emitterName, const Transform& transform, Lifetime lifetime)
+EffectHandle ParticleWorld::PlayEmitter(const std::string& emitterName, const Transform& transform, Lifetime lifetime,
+	const EffectParams& params)
 {
 	if (!library_.FindEmitter(emitterName)) {
 		library_.Log("[jparticle] PlayEmitter : emitter not found : " + emitterName);
@@ -33,10 +35,11 @@ EffectHandle ParticleWorld::PlayEmitter(const std::string& emitterName, const Tr
 	EmitterSlot slot;
 	slot.emitterName = emitterName;
 	asset->emitters.push_back(slot);
-	return Spawn(std::move(asset), transform, lifetime);
+	return Spawn(std::move(asset), transform, lifetime, params);
 }
 
-EffectHandle ParticleWorld::Spawn(std::shared_ptr<const SystemAsset> asset, const Transform& transform, Lifetime lifetime)
+EffectHandle ParticleWorld::Spawn(std::shared_ptr<const SystemAsset> asset, const Transform& transform, Lifetime lifetime,
+	const EffectParams& params)
 {
 	Entry entry;
 	entry.id = nextId_++;
@@ -44,6 +47,7 @@ EffectHandle ParticleWorld::Spawn(std::shared_ptr<const SystemAsset> asset, cons
 	entry.lifetime = lifetime;
 	entry.instance = std::make_unique<SystemInstance>(std::move(asset), library_, random_.NextSeed());
 	entry.instance->SetTransform(transform);
+	entry.instance->SetParams(params);
 	entry.instance->Play();
 
 	const EffectHandle handle{ entry.id };
@@ -78,6 +82,7 @@ void ParticleWorld::Destroy(EffectHandle handle)
 void ParticleWorld::Clear()
 {
 	entries_.clear();
+	events_.clear();
 }
 
 void ParticleWorld::Release(EffectHandle handle)
@@ -93,17 +98,29 @@ void ParticleWorld::Release(EffectHandle handle)
 
 void ParticleWorld::Update(float dt)
 {
+	events_.clear();
 	for (Entry& e : entries_) {
 		e.instance->Update(dt);
+		for (const EffectEvent& n : e.instance->GetNotifications()) {
+			events_.push_back(n);
+			events_.back().handle = EffectHandle{ e.id };
+		}
 	}
 
-	// 終わった AutoRelease インスタンスを片付ける
-	entries_.erase(
-		std::remove_if(entries_.begin(), entries_.end(),
-			[](const Entry& e) {
-				return e.lifetime == Lifetime::AutoRelease && !e.instance->IsAlive();
-			}),
-		entries_.end());
+	// 終わった AutoRelease インスタンスを片付ける（終わったことも知らせる）
+	const auto finished = [](const Entry& e) {
+		return e.lifetime == Lifetime::AutoRelease && !e.instance->IsAlive();
+	};
+	for (const Entry& e : entries_) {
+		if (!finished(e)) { continue; }
+		EffectEvent event;
+		event.handle = EffectHandle{ e.id };
+		event.type = EffectEventType::Finished;
+		event.effectName = e.instance->GetAsset() ? e.instance->GetAsset()->name : std::string();
+		event.position = e.instance->GetTransform().translate;
+		events_.push_back(std::move(event));
+	}
+	entries_.erase(std::remove_if(entries_.begin(), entries_.end(), finished), entries_.end());
 }
 
 } // namespace jparticle

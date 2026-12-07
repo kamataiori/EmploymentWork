@@ -73,7 +73,7 @@ public:
 	bool RemoveEmitter(const std::string& name);
 	bool RemoveSystem(const std::string& name);
 
-	// エミッタ名変更。System 内の参照名も合わせて書き換える
+	// エミッタ名変更。System 内の参照名と、他のエミッタのサブエミッタ参照も合わせて書き換える
 	bool RenameEmitter(const std::string& oldName, const std::string& newName);
 	bool RenameSystem(const std::string& oldName, const std::string& newName);
 

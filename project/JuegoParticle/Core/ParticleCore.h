@@ -13,9 +13,13 @@
 //   auto h = world.PlaySystem("NS_SparkBurst", transform);
 //   world.Update(dt);                         // 毎フレーム
 //   world.ForEachEmitter(...);                // 描画側が粒子を読む
+//
+// 再生ごとの上書き：PlaySystem(name, transform, lifetime, EffectParams{...}) / SystemInstance::SetParams
+// できごと（エフェクトの終了・「ゲームに知らせる」）：Update の後に world.GetEvents() を読む
 // ===============================================
 #include "ParticleMath.h"
 #include "Curve.h"
+#include "EffectParams.h"
 #include "EmitterAsset.h"
 #include "SystemAsset.h"
 #include "Particle.h"

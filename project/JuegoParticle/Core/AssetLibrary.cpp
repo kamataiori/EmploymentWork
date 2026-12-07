@@ -301,6 +301,12 @@ bool AssetLibrary::RenameEmitter(const std::string& oldName, const std::string& 
 			if (slot.emitterName == oldName) { slot.emitterName = newName; }
 		}
 	}
+	// サブエミッタとしての参照も
+	for (auto& kv : emitters_) {
+		for (SubEmitterEntry& entry : kv.second->subEmitters.entries) {
+			if (entry.emitterName == oldName) { entry.emitterName = newName; }
+		}
+	}
 	return true;
 }
 

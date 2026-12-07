@@ -5,6 +5,8 @@
 #include "Camera/Camera.h"
 #include "Logger.h"
 
+#include <algorithm>
+
 namespace jparticle::juego {
 
 GameParticles::GameParticles(DirectXCommon& dxCommon, SrvManager& srvManager, TextureManager& textureManager,
@@ -25,14 +27,16 @@ GameParticles::GameParticles(DirectXCommon& dxCommon, SrvManager& srvManager, Te
 
 GameParticles::~GameParticles() = default;
 
-EffectHandle GameParticles::PlayEmitter(const std::string& name, const ::Transform& transform, Lifetime lifetime)
+EffectHandle GameParticles::PlayEmitter(const std::string& name, const ::Transform& transform, Lifetime lifetime,
+	const EffectParams& params)
 {
-	return world_.PlayEmitter(name, ToJp(transform), lifetime);
+	return world_.PlayEmitter(name, ToJp(transform), lifetime, params);
 }
 
-EffectHandle GameParticles::PlaySystem(const std::string& name, const ::Transform& transform, Lifetime lifetime)
+EffectHandle GameParticles::PlaySystem(const std::string& name, const ::Transform& transform, Lifetime lifetime,
+	const EffectParams& params)
 {
-	return world_.PlaySystem(name, ToJp(transform), lifetime);
+	return world_.PlaySystem(name, ToJp(transform), lifetime, params);
 }
 
 void GameParticles::PlaySystemIfIdle(EffectHandle& handle, const std::string& name, const ::Transform& transform)
@@ -58,6 +62,47 @@ void GameParticles::SetEmitting(EffectHandle handle, bool emitting)
 	}
 }
 
+void GameParticles::SetParams(EffectHandle handle, const EffectParams& params)
+{
+	if (SystemInstance* instance = world_.Find(handle)) {
+		instance->SetParams(params);
+	}
+}
+
+GameParticles::ListenerId GameParticles::AddEventListener(EventListener listener)
+{
+	const ListenerId id = nextListenerId_++;
+	if (nextListenerId_ == 0) { nextListenerId_ = 1; } // 0 は使わない
+	listeners_.push_back({ id, std::move(listener) });
+	return id;
+}
+
+void GameParticles::RemoveEventListener(ListenerId id)
+{
+	for (Listener& l : listeners_) {
+		if (l.id == id) { l.fn = nullptr; }
+	}
+}
+
+void GameParticles::DispatchEvents()
+{
+	// 外されたものを詰める（配信中には詰めない）
+	listeners_.erase(std::remove_if(listeners_.begin(), listeners_.end(),
+		[](const Listener& l) { return !l.fn; }), listeners_.end());
+
+	const std::vector<EffectEvent>& events = world_.GetEvents();
+	if (events.empty()) { return; }
+	// 受け取り中に追加されたものは今回は呼ばない。
+	// 受け取り中の追加で配列が作り直されても壊れないよう、添字で回し、呼ぶ関数は写してから呼ぶ
+	const size_t count = listeners_.size();
+	for (const EffectEvent& event : events) {
+		for (size_t i = 0; i < count; ++i) {
+			const EventListener fn = listeners_[i].fn;
+			if (fn) { fn(event); }
+		}
+	}
+}
+
 bool GameParticles::IsAlive(EffectHandle handle) const
 {
 	return world_.Find(handle) != nullptr;
@@ -77,6 +122,7 @@ void GameParticles::Update(float dt)
 {
 	PollHotReload();
 	world_.Update(dt);
+	DispatchEvents();
 }
 
 void GameParticles::PollHotReload()

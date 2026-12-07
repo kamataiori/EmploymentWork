@@ -29,11 +29,12 @@ public:
 
 	// ----- 再生 -----
 	// System アセットを再生する。見つからなければ無効ハンドル
+	// params: 再生ごとの上書き値（色・大きさ・速さ・数の倍率）
 	EffectHandle PlaySystem(const std::string& systemName, const Transform& transform,
-		Lifetime lifetime = Lifetime::AutoRelease);
+		Lifetime lifetime = Lifetime::AutoRelease, const EffectParams& params = {});
 	// Emitter アセットを単体で再生する。見つからなければ無効ハンドル
 	EffectHandle PlayEmitter(const std::string& emitterName, const Transform& transform,
-		Lifetime lifetime = Lifetime::AutoRelease);
+		Lifetime lifetime = Lifetime::AutoRelease, const EffectParams& params = {});
 
 	// ----- 操作 -----
 	SystemInstance* Find(EffectHandle handle);
@@ -47,6 +48,10 @@ public:
 	// ----- 毎フレーム -----
 	void Update(float dt);
 
+	// 直前の Update で起きたできごと（エフェクトの終了・「ゲームに知らせる」を付けた Emitter の粒）。
+	// 次の Update まで有効
+	const std::vector<EffectEvent>& GetEvents() const { return events_; }
+
 	// ----- 描画側向け -----
 	// fn(const EmitterInstance&, const SystemInstance&) を全エミッタについて呼ぶ
 	template <class Fn>
@@ -55,6 +60,9 @@ public:
 		for (const Entry& e : entries_) {
 			for (size_t i = 0; i < e.instance->GetEmitterCount(); ++i) {
 				fn(e.instance->GetEmitter(i), *e.instance);
+			}
+			for (size_t i = 0; i < e.instance->GetSubEmitterCount(); ++i) {
+				fn(e.instance->GetSubEmitter(i), *e.instance);
 			}
 		}
 	}
@@ -71,10 +79,12 @@ private:
 		std::unique_ptr<SystemInstance> instance;
 	};
 
-	EffectHandle Spawn(std::shared_ptr<const SystemAsset> asset, const Transform& transform, Lifetime lifetime);
+	EffectHandle Spawn(std::shared_ptr<const SystemAsset> asset, const Transform& transform, Lifetime lifetime,
+		const EffectParams& params);
 
 	const AssetLibrary& library_;
 	std::vector<Entry> entries_;
+	std::vector<EffectEvent> events_;
 	Random random_;
 	uint32_t nextId_ = 1;
 };

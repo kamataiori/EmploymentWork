@@ -48,6 +48,15 @@ constexpr float kMaxShapeTilt = 360.0f;
 constexpr float kMinSpawnSpacing = 0.01f;
 constexpr float kMaxSpawnSpacing = 10.0f;
 constexpr float kFeatureMenuGap = 16.0f;   // 追加メニューの名前と説明の間
+constexpr float kMaxOrbitSpeed = 20.0f;    // 周/秒
+constexpr float kMaxPullSpeed = 100.0f;    // m/秒
+constexpr float kMaxSubEmitDuration = 10.0f;
+constexpr float kBurstTimeStep = 0.3f;     // 「時刻を追加」で前の時刻から空ける秒数
+constexpr float kMaxRateCurveDuration = 60.0f;
+constexpr float kMaxRateCurveValue = 2.0f;  // 発生量カーブの縦軸の上（2倍まで）
+constexpr float kMaxPrewarmTime = 20.0f;   // Core 側の上限（1/30 秒 × 600 歩）に合わせる
+constexpr float kMaxNotifyInterval = 5.0f;
+constexpr size_t kNotifyTagSize = 64;
 
 // ----- タイムライン -----
 constexpr float kTimelineRowHeight = 22.0f;
@@ -79,8 +88,10 @@ const ImVec4 kTimingColor = ImVec4(0.18f, 0.30f, 0.50f, 1.0f);
 const ImVec4 kHintColor = ImVec4(1.0f, 0.82f, 0.35f, 1.0f);
 const ImVec4 kAccentButtonColor = ImVec4(0.85f, 0.55f, 0.15f, 1.0f);
 const ImVec4 kFeatureTitleColor = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
+const ImVec4 kIssueTextColor = ImVec4(1.0f, 0.55f, 0.3f, 1.0f);
 
 const char* const kShapeNames[] = { "四角（板）", "リング", "円柱" };
+const char* const kSubTriggerNames[] = { "粒が消えたとき", "粒が出ている間ついていく", "粒が床に当たったとき" };
 const char* const kSpawnShapeNames[] = { "球の中", "球の表面", "円（面）", "円周（ふち）", "円すい" };
 const char* const kBlendNames[] = { "なし（不透明）", "通常（半透明）", "加算（光る）", "減算", "乗算", "スクリーン" };
 
@@ -148,6 +159,13 @@ std::string SpawnSummary(const EmitterSpawnModule& s)
 	default:
 		return Fmt("%.2f秒ごとに%u個", s.frequency, s.count);
 	}
+}
+
+uint32_t TotalBurstCount(const TimedBurstsFeature& f)
+{
+	uint32_t total = 0;
+	for (const TimedBurst& b : f.bursts) { total += b.count; }
+	return total;
 }
 
 std::string Vec3Summary(const char* name, const Vec3& value, const RandomRange3& random)
@@ -282,6 +300,15 @@ void ParticleEditor::DrawBrowserPanel(const ImVec2& pos, const ImVec2& size)
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Ctrl+S"); }
 	ImGui::SameLine();
 	if (ImGui::Button("読み直す")) { requestReloadConfirm_ = true; }
+	ImGui::SameLine();
+	{
+		const bool hasIssues = issueCount_ > 0;
+		if (hasIssues) { ImGui::PushStyleColor(ImGuiCol_Text, kIssueTextColor); }
+		const std::string label = hasIssues ? Fmt("問題 %zu###issues", issueCount_) : std::string("問題チェック###issues");
+		if (ImGui::Button(label.c_str())) { requestIssues_ = true; }
+		if (hasIssues) { ImGui::PopStyleColor(); }
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("無い Emitter を使っているエフェクトや、見つからないテクスチャを一覧にする"); }
+	}
 	ImGui::SetNextItemWidth(-1.0f);
 	ImGui::InputTextWithHint("##filter", "検索", browserFilter_, sizeof(browserFilter_));
 
@@ -804,7 +831,8 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 {
 	std::vector<std::string> hints;
 	const EmitterSpawnModule& spawn = emitter.emitterSpawn;
-	if (GetSpawnMode(spawn) == SpawnMode::Burst && spawn.frequency >= kDelayHintThreshold) {
+	const bool timingUnused = spawn.bursts.enabled || (spawn.byDistance.enabled && spawn.byDistance.distanceOnly);
+	if (!timingUnused && GetSpawnMode(spawn) == SpawnMode::Burst && spawn.frequency >= kDelayHintThreshold) {
 		hints.push_back(Fmt("最初に出るまで %.2f 秒あります（「発生」の遅れ）", spawn.frequency));
 	}
 	const RandomRange1& lifeRandom = emitter.particleUpdate.lifeTimeRandom;
@@ -828,7 +856,7 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 		IsZero(u.rotationSpeed) && !u.rotationRandom.useRandom &&
 		IsZero(u.scaleSpeed) && !u.scaleRandom.useRandom && !u.scaleCurve.IsActive() &&
 		!emitter.emitterSpawn.useRandomPosition && !emitter.particleSpawn.initialOffsetRandom.useRandom &&
-		!u.curlNoise.enabled &&
+		!u.curlNoise.enabled && !(u.vortex.enabled && (u.vortex.orbitSpeed != 0.0f || u.vortex.pullSpeed != 0.0f)) &&
 		!(emitter.emitterSpawn.shape.enabled && (emitter.emitterSpawn.shape.outwardSpeed != 0.0f || emitter.emitterSpawn.shape.outwardSpeedRandom.useRandom));
 	if (noMotion) {
 		hints.push_back("動きがありません（その場に出て消えます）。「動き」で速度を付けられます");
@@ -842,8 +870,82 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 	if (emitter.render.colorRandom.enabled && emitter.render.colorGradient.IsActive()) {
 		hints.push_back("「時間で色を変える」を使っている間は、色ランダムは効きません");
 	}
+	if (u.vortex.enabled && u.vortex.orbitSpeed == 0.0f && u.vortex.pullSpeed == 0.0f) {
+		hints.push_back("渦・引き寄せの「回る速さ」と「中心へ向かう速さ」が両方 0 のため効いていません");
+	}
+	if (u.floor.enabled) {
+		const float emitterY = previewTransform_.translate.y;
+		const float floorY = u.floor.height + (u.floor.relativeToEmitter ? emitterY : 0.0f);
+		if (floorY > emitterY) {
+			hints.push_back("床がエミッタより上にあります。出た瞬間に床の上へ押し上げられます（「地面で跳ねる」の床の高さ）");
+		}
+	}
+	if (emitter.subEmitters.enabled) {
+		const std::vector<SubEmitterEntry>& entries = emitter.subEmitters.entries;
+		for (size_t i = 0; i < entries.size(); ++i) {
+			const SubEmitterEntry& e = entries[i];
+			const int number = static_cast<int>(i) + 1;
+			if (e.emitterName.empty()) {
+				hints.push_back(Fmt("サブエミッタ %d の「出す Emitter」が選ばれていません", number));
+			}
+			else if (!library_.FindEmitter(e.emitterName)) {
+				hints.push_back(Fmt("サブエミッタ %d の Emitter が見つかりません: %s", number, e.emitterName.c_str()));
+			}
+			else if (e.emitterName == emitter.name) {
+				hints.push_back(Fmt("サブエミッタ %d は自分自身を出します（%d 段まで繰り返して止まります）", number, SystemInstance::kMaxSubEmitterDepth));
+			}
+			if (e.trigger == SubEmitterTrigger::OnFloorHit && !u.floor.enabled) {
+				hints.push_back(Fmt("サブエミッタ %d は「床に当たったとき」ですが、「動き」に「地面で跳ねる」が付いていません", number));
+			}
+			if (e.trigger != SubEmitterTrigger::WhileAlive && e.emitDuration <= 0.0f) {
+				const auto subAsset = library_.FindEmitter(e.emitterName);
+				if (subAsset && subAsset->emitterSpawn.repeat && !subAsset->emitterSpawn.byDistance.enabled) {
+					hints.push_back(Fmt("サブエミッタ %d は「出し続ける時間」が 0 なので何も出ません", number));
+				}
+			}
+			// 同時に生きている粒 ≒ 同時に動くサブエミッタの数（ざっくり見積もる）
+			const float aliveParticles = spawn.repeat && spawn.frequency > 0.0f
+				? static_cast<float>(spawn.count) / spawn.frequency * u.lifeTime
+				: static_cast<float>(spawn.count);
+			if (aliveParticles * e.chance > static_cast<float>(SystemInstance::kMaxSubEmitters)) {
+				hints.push_back(Fmt("サブエミッタ %d は同時に %d 個を超えそうです（超えた分は出ません）。粒の数か「出す確率」を下げてください",
+					number, static_cast<int>(SystemInstance::kMaxSubEmitters)));
+			}
+		}
+	}
 	if (u.curlNoise.enabled && u.curlNoise.strength <= 0.0f) {
 		hints.push_back("カールノイズの強さが 0 のため効いていません");
+	}
+	if (spawn.bursts.enabled) {
+		if (spawn.byDistance.enabled && spawn.byDistance.distanceOnly) {
+			hints.push_back("「移動距離ごとに発生」が移動したときだけ出す設定のため、決まった時刻には出ません");
+		}
+		else if (spawn.bursts.bursts.empty()) {
+			hints.push_back("「決まった時刻に出す」に時刻がありません");
+		}
+	}
+	if (spawn.rateCurve.enabled) {
+		float highest = 0.0f;
+		for (const CurveKey& k : spawn.rateCurve.curve.keys) { highest = (std::max)(highest, k.v); }
+		if (spawn.rateCurve.curve.IsActive() && highest <= 0.0f) {
+			hints.push_back("「時間で発生量を変える」のカーブがずっと 0 のため、何も出ません");
+		}
+	}
+	if (spawn.prewarm.enabled && !spawn.repeat && !spawn.bursts.enabled && !spawn.byDistance.enabled &&
+		spawn.prewarm.time >= longestLife + spawn.frequency) {
+		hints.push_back("一度に出す設定で「最初から満ちた状態」が寿命より長いため、粒は始まる前に消えています");
+	}
+	if (emitter.notify.enabled) {
+		const NotifyFeature& n = emitter.notify;
+		if (!n.onSpawn && !n.onDeath && !n.onFloorHit) {
+			hints.push_back("「ゲームに知らせる」のきっかけが1つも選ばれていません");
+		}
+		if (n.tag.empty()) {
+			hints.push_back("「ゲームに知らせる」のタグが空です（ゲーム側で見分けられません）");
+		}
+		if (n.onFloorHit && !u.floor.enabled) {
+			hints.push_back("「ゲームに知らせる」の「床に当たったとき」は、「動き」に「地面で跳ねる」が無いと届きません");
+		}
 	}
 	if (hints.empty()) { return; }
 
@@ -930,6 +1032,7 @@ bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 	EmitterSpawnModule& s = emitter.emitterSpawn;
 	const std::string spawnSummary = (s.byDistance.enabled && s.byDistance.distanceOnly)
 		? Fmt("移動 %.2fm ごとに1個", s.byDistance.spacing)
+		: s.bursts.enabled ? Fmt("合計 %u 個", TotalBurstCount(s.bursts))
 		: SpawnSummary(s);
 	if (!SectionHeader("発生", spawnSummary + FeatureSummary(ModuleSection::Spawn, emitter), "spawn", kSpawnColor, true)) { return false; }
 
@@ -937,6 +1040,9 @@ bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 	if (s.byDistance.enabled && s.byDistance.distanceOnly) {
 		ImGui::TextDisabled("時間では出さず、エミッタが動いたときだけ出します");
 		ImGui::TextDisabled("（下の「移動距離ごとに発生」）");
+	}
+	else if (s.bursts.enabled) {
+		ImGui::TextDisabled("下の「決まった時刻に出す」の時刻に出します");
 	}
 	else {
 		changed |= DrawSpawnTiming(s);
@@ -1025,13 +1131,16 @@ bool ParticleEditor::DrawSectionLifetime(EmitterAsset& emitter)
 	RenderModule& r = emitter.render;
 	int curves = 0;
 	curves += u.scaleCurve.IsActive() ? 1 : 0;
+	curves += u.speedCurve.IsActive() ? 1 : 0;
 	curves += r.colorCurve.IsActive() ? 1 : 0;
 	curves += r.colorGradient.IsActive() ? 1 : 0;
 	const std::string life = u.lifeTimeRandom.useRandom
 		? Fmt("寿命 %.2f〜%.2f秒", u.lifeTimeRandom.minValue, u.lifeTimeRandom.maxValue)
 		: Fmt("寿命 %.2f秒", u.lifeTime);
-	const std::string summary = life + (curves > 0 ? Fmt(" / 変化 %d 個", curves) : std::string());
-	if (!SectionHeader("寿命と変化", summary, "lifetime", kLifetimeColor, false)) { return false; }
+	const std::string summary = life + (curves > 0 ? Fmt(" / 変化 %d 個", curves) : std::string()) + FeatureSummary(ModuleSection::Lifetime, emitter);
+	// 変化や追加機能が入っているときは最初から開いておく（閉じていると設定されていることに気づきにくい）
+	const bool hasContent = curves > 0 || !FeatureSummary(ModuleSection::Lifetime, emitter).empty();
+	if (!SectionHeader("寿命と変化", summary, "lifetime", kLifetimeColor, hasContent)) { return false; }
 
 	bool changed = false;
 	changed |= DrawFloatParam("寿命 (秒)", u.lifeTime, u.lifeTimeRandom, 0.01f, 0.0f, kMaxLife,
@@ -1041,6 +1150,8 @@ bool ParticleEditor::DrawSectionLifetime(EmitterAsset& emitter)
 	const CurveEditor::Range multiplier;
 	changed |= DrawCurveField("大きさの変化（倍率）", emitter, u.scaleCurve, "scale", multiplier);
 	changed |= DrawCurveField("明るさ・不透明度の変化（倍率）", emitter, r.colorCurve, "color", multiplier);
+	changed |= DrawCurveField("動きの速さの変化（倍率）", emitter, u.speedCurve, "speed", multiplier);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("速く出て途中でぴたっと止まる、ためてから動き出す、など。1 で元の速さ、0 で止まる"); }
 
 	ImGui::Spacing();
 	changed |= DrawColorGradient("gradient", r.colorGradient, r.color);
@@ -1049,7 +1160,8 @@ bool ParticleEditor::DrawSectionLifetime(EmitterAsset& emitter)
 		unit.maxValue = 1.0f;
 		changed |= DrawCurveField("色の変わり方（進み具合）", emitter, r.gradientTimeCurve, "gradtime", unit);
 	}
-	ImGui::TextDisabled("※ 寿命に応じて自動でも薄くなります（1 - 経過割合）");
+	ImGui::TextDisabled("寿命に応じて自動でも薄くなります（1 - 経過割合）");
+	changed |= DrawFeatures(ModuleSection::Lifetime, emitter);
 	return changed;
 }
 
@@ -1176,6 +1288,158 @@ bool ParticleEditor::DrawFeatureBody(Feature feature, EmitterAsset& emitter)
 		ColorRandomFeature& f = emitter.render.colorRandom;
 		changed |= ImGui::ColorEdit4("もう一方の色", &f.otherColor.x);
 		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("上の「色」とこの色の間で、粒ごとにランダムな色になる"); }
+		break;
+	}
+	case Feature::Vortex: {
+		VortexFeature& v = u.vortex;
+		changed |= ImGui::DragFloat("回る速さ (周/秒)", &v.orbitSpeed, 0.01f, -kMaxOrbitSpeed, kMaxOrbitSpeed, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("中心のまわりを1秒に何周するか。マイナスで逆回り。0 で回らない"); }
+		changed |= ImGui::DragFloat("中心へ向かう速さ (m/秒)", &v.pullSpeed, 0.05f, -kMaxPullSpeed, kMaxPullSpeed, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("プラスで中心へ吸い込む（チャージ）、マイナスで外へ押し出す"); }
+		changed |= ImGui::Checkbox("中心に着いたら消す", &v.killAtCenter);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("吸い込まれた粒を中心で消す（チャージ演出向き）"); }
+		changed |= ImGui::DragFloat3("中心のずれ (m)", &v.centerOffset.x, 0.01f, -kLargeRange, kLargeRange, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("中心はエミッタの位置。ここでずらせる（エミッタの回転にもついていく）"); }
+		changed |= ImGui::DragFloat3("軸の傾き (度)", &v.axisTilt.x, 0.5f, -kMaxShapeTilt, kMaxShapeTilt, "%.0f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("回る軸は上向き（地面と平行に回る）が基準。X を 90 にすると縦に回る"); }
+		break;
+	}
+	case Feature::FloorCollision: {
+		FloorCollisionFeature& f = u.floor;
+		changed |= ImGui::DragFloat("床の高さ (m)", &f.height, 0.01f, -kLargeRange, kLargeRange, "%.2f");
+		changed |= ImGui::Checkbox("エミッタの高さを基準にする", &f.relativeToEmitter);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフ: ワールドの高さ（地面が Y=0 ならそのまま 0）\nオン:エミッタの位置からの高さ（-1 ならエミッタの 1m 下）"); }
+		changed |= ImGui::SliderFloat("跳ね返り", &f.bounce, 0.0f, 1.0f, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("0: 跳ねずに床に止まる / 1: 同じ速さで跳ね返る"); }
+		changed |= ImGui::SliderFloat("床との摩擦", &f.friction, 0.0f, 1.0f, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("当たるたびに横の速さをどれだけ減らすか。1 でぴたっと止まる"); }
+		changed |= ImGui::Checkbox("床に当たったら消す", &f.killOnHit);
+		break;
+	}
+	case Feature::SubEmitters: {
+		SubEmitterFeature& f = emitter.subEmitters;
+		const std::vector<std::string> names = library_.GetEmitterNames();
+		int removeIndex = -1;
+		for (int i = 0; i < static_cast<int>(f.entries.size()); ++i) {
+			SubEmitterEntry& e = f.entries[i];
+			ImGui::PushID(i);
+			ImGui::SeparatorText(Fmt("サブエミッタ %d", i + 1).c_str());
+			const std::string preview = e.emitterName.empty() ? std::string("（選んでください）") : e.emitterName;
+			if (ImGui::BeginCombo("出す Emitter", preview.c_str())) {
+				for (const std::string& n : names) {
+					const std::string label = n == emitter.name ? n + "（自分自身）" : n;
+					if (ImGui::Selectable(label.c_str(), n == e.emitterName)) {
+						e.emitterName = n;
+						changed = true;
+					}
+				}
+				ImGui::EndCombo();
+			}
+			int trigger = static_cast<int>(e.trigger);
+			if (ImGui::Combo("きっかけ", &trigger, kSubTriggerNames, IM_ARRAYSIZE(kSubTriggerNames))) {
+				e.trigger = static_cast<SubEmitterTrigger>(trigger);
+				changed = true;
+			}
+			if (ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("ついていく: 粒1個ごとに Emitter が付いて一緒に動く（花火の尾・弾の軌跡）。粒が消えると止まる");
+			}
+			float percent = e.chance * kPercent;
+			if (ImGui::SliderFloat("出す確率 (%)", &percent, 0.0f, kPercent, "%.0f")) {
+				e.chance = percent / kPercent;
+				changed = true;
+			}
+			changed |= ImGui::SliderFloat("粒の速度を引き継ぐ", &e.inheritVelocity, 0.0f, 1.0f, "%.2f");
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("1 で粒と同じ速さで流れる（飛んでいる途中で弾ける花火など）"); }
+			if (e.trigger != SubEmitterTrigger::WhileAlive) {
+				const auto subAsset = library_.FindEmitter(e.emitterName);
+				if (subAsset && (subAsset->emitterSpawn.repeat || subAsset->emitterSpawn.byDistance.enabled)) {
+					changed |= ImGui::DragFloat("出し続ける時間 (秒)", &e.emitDuration, 0.01f, 0.0f, kMaxSubEmitDuration, "%.2f");
+					if (ImGui::IsItemHovered()) { ImGui::SetTooltip("出す Emitter が「出し続ける」設定なので、この時間だけ出して止める"); }
+				}
+			}
+			if (ImGui::SmallButton("この行を外す")) { removeIndex = i; }
+			ImGui::PopID();
+		}
+		if (removeIndex >= 0) {
+			f.entries.erase(f.entries.begin() + removeIndex);
+			changed = true;
+		}
+		if (ImGui::Button("+ もう1つ追加")) {
+			f.entries.push_back({});
+			changed = true;
+		}
+		break;
+	}
+	case Feature::TimedBursts: {
+		TimedBurstsFeature& f = emitter.emitterSpawn.bursts;
+		ImGui::TextDisabled("再生してからの時刻と、その時刻に一度に出す数");
+		int removeIndex = -1;
+		const float itemWidth = ImGui::GetContentRegionAvail().x * 0.3f;
+		for (int i = 0; i < static_cast<int>(f.bursts.size()); ++i) {
+			TimedBurst& b = f.bursts[i];
+			ImGui::PushID(i);
+			ImGui::SetNextItemWidth(itemWidth);
+			changed |= ImGui::DragFloat("秒", &b.time, 0.01f, 0.0f, kMaxTime, "%.2f");
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(itemWidth);
+			int count = static_cast<int>(b.count);
+			if (ImGui::DragInt("個", &count, 1.0f, 0, kMaxSpawnCount)) {
+				b.count = static_cast<uint32_t>(std::clamp(count, 0, kMaxSpawnCount));
+				changed = true;
+			}
+			ImGui::SameLine();
+			if (ImGui::SmallButton("外す")) { removeIndex = i; }
+			ImGui::PopID();
+		}
+		if (removeIndex >= 0) {
+			f.bursts.erase(f.bursts.begin() + removeIndex);
+			changed = true;
+		}
+		if (ImGui::Button("+ 時刻を追加")) {
+			TimedBurst b;
+			if (!f.bursts.empty()) {
+				float last = 0.0f;
+				for (const TimedBurst& existing : f.bursts) { last = (std::max)(last, existing.time); }
+				b.time = last + kBurstTimeStep;
+				b.count = f.bursts.back().count;
+			}
+			f.bursts.push_back(b);
+			changed = true;
+		}
+		break;
+	}
+	case Feature::SpawnRateCurve: {
+		SpawnRateCurveFeature& f = emitter.emitterSpawn.rateCurve;
+		changed |= ImGui::DragFloat("カーブの長さ (秒)", &f.duration, 0.05f, kFrameInterval, kMaxRateCurveDuration, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("下のカーブの横軸 0〜1 が、再生してから何秒にあたるか"); }
+		changed |= ImGui::Checkbox("繰り返す", &f.loop);
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オン: 長さごとにカーブの最初に戻る（脈打つ炎など）\nオフ: 最後の値のまま続ける"); }
+		CurveEditor::Range range;
+		range.maxValue = kMaxRateCurveValue;
+		changed |= DrawCurveField("出す数の倍率", emitter, f.curve, "ratecurve", range);
+		break;
+	}
+	case Feature::Prewarm: {
+		PrewarmFeature& f = emitter.emitterSpawn.prewarm;
+		changed |= ImGui::DragFloat("進めておく時間 (秒)", &f.time, 0.05f, 0.0f, kMaxPrewarmTime, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("粒の寿命くらいにすると、出し続けた後と同じ見た目で始まる"); }
+		break;
+	}
+	case Feature::Notify: {
+		NotifyFeature& f = emitter.notify;
+		char tag[kNotifyTagSize];
+		std::snprintf(tag, sizeof(tag), "%s", f.tag.c_str());
+		if (ImGui::InputText("タグ", tag, sizeof(tag))) {
+			f.tag = tag;
+			changed = true;
+		}
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("ゲーム側ではこの名前で見分ける（EffectEvent::tag）"); }
+		changed |= ImGui::Checkbox("粒が生まれたとき", &f.onSpawn);
+		changed |= ImGui::Checkbox("粒が消えたとき", &f.onDeath);
+		changed |= ImGui::Checkbox("粒が床に当たったとき", &f.onFloorHit);
+		changed |= ImGui::DragFloat("最短の間隔 (秒)", &f.minInterval, 0.01f, 0.0f, kMaxNotifyInterval, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("同時にたくさん起きても、この間隔に1回だけ知らせる（効果音が重なりすぎないように）"); }
+		ImGui::TextDisabled("プレビューで届いたものは、左上に表示されます");
 		break;
 	}
 	case Feature::Count:
