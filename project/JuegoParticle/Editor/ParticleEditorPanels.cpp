@@ -51,6 +51,8 @@ constexpr float kPercent = 100.0f;
 constexpr float kMaxShapeRadius = 100.0f;
 constexpr float kMaxConeAngle = 180.0f;
 constexpr float kMaxShapeTilt = 360.0f;
+constexpr float kArcAngleDragSpeed = 1.0f;
+constexpr float kArcThicknessDragSpeed = 0.005f;
 constexpr float kMinSpawnSpacing = 0.01f;
 constexpr float kMaxSpawnSpacing = 10.0f;
 constexpr float kFeatureMenuGap = 16.0f;   // 追加メニューの名前と説明の間
@@ -102,7 +104,8 @@ const ImVec4 kAccentButtonColor = ImVec4(0.85f, 0.55f, 0.15f, 1.0f);
 const ImVec4 kFeatureTitleColor = ImVec4(0.55f, 0.85f, 1.0f, 1.0f);
 const ImVec4 kIssueTextColor = ImVec4(1.0f, 0.55f, 0.3f, 1.0f);
 
-const char* const kShapeNames[] = { "四角（板）", "リング", "円柱" };
+const char* const kShapeNames[] = { "四角（板）", "リング", "円柱", "弧（斬撃）" };
+const char* const kRibbonFacingNames[] = { "カメラの方を向く", "エミッタの X 軸に広げる", "エミッタの Y 軸に広げる", "エミッタの Z 軸に広げる" };
 const char* const kSubTriggerNames[] = { "粒が消えたとき", "粒が出ている間ついていく", "粒が床に当たったとき" };
 const char* const kSpawnShapeNames[] = { "球の中", "球の表面", "円（面）", "円周（ふち）", "円すい" };
 const char* const kBlendNames[] = { "なし（不透明）", "通常（半透明）", "加算（光る）", "減算", "乗算", "スクリーン" };
@@ -430,8 +433,11 @@ void ParticleEditor::DrawTemplatePicker(const char* popupId, bool addToOpenedSys
 		const EmitterTemplate& t = templates_[i];
 		ImGui::PushID(static_cast<int>(i));
 		if (ImGui::Selectable(t.label.c_str(), false, ImGuiSelectableFlags_None, ImVec2(kTemplateDescriptionOffset, 0.0f))) {
-			const std::string name = CreateEmitterFromTemplate(i, t.id);
+			std::vector<std::string> slotEmitters;
+			const std::string name = CreateEmitterFromTemplate(i, t.id, &slotEmitters);
 			if (addToOpenedSystem) {
+				// 補助の Emitter（回復のリングなど）も一緒に並べ、本体を選んだ状態にする
+				for (const std::string& helper : slotEmitters) { AddEmitterToOpenedSystem(helper); }
 				AddEmitterToOpenedSystem(name);
 			}
 			else {
@@ -977,6 +983,16 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 			hints.push_back("「ゲームに知らせる」の「床に当たったとき」は、「動き」に「地面で跳ねる」が無いと届きません");
 		}
 	}
+	// ----- 帯でつなぐ（トレイル） -----
+	if (emitter.render.ribbon.enabled) {
+		const bool distanceOnly = spawn.byDistance.enabled && spawn.byDistance.distanceOnly;
+		if (!distanceOnly && !spawn.bursts.enabled && spawn.count > 1) {
+			hints.push_back("帯は粒を生まれた順につなぎます。1回に2個以上出すと同じ場所の点が重なって折れやすいので、1個ずつ出すか「移動距離ごとに発生」にしてください");
+		}
+		if (!spawn.byDistance.enabled && !previewMove_) {
+			hints.push_back("帯はエミッタが動かないと1点に重なって見えません（「移動距離ごとに発生」を付けるか、プレビューでエミッタを動かす）");
+		}
+	}
 	// ----- GPU で計算するとき -----
 	const bool gpu = emitter.emitterSettings.simTarget == SimTarget::GPU;
 	if (gpu) {
@@ -985,6 +1001,9 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 		}
 		if (emitter.notify.enabled) {
 			hints.push_back("GPU で計算しているため、「ゲームに知らせる」は届きません（CPU にすると使えます）");
+		}
+		if (emitter.render.ribbon.enabled) {
+			hints.push_back("GPU で計算しているため、「帯でつなぐ」は使えず粒のまま描きます（CPU にすると使えます）");
 		}
 		// 同時に生きている粒の見積もり（毎フレーム出すときは 60fps とみなす）
 		const float perSecond = spawn.frequency > 0.0f ? static_cast<float>(spawn.count) / spawn.frequency
@@ -1160,6 +1179,13 @@ bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 	changed |= ImGui::Checkbox("出る位置を ±1 の範囲でばらつかせる", &s.useRandomPosition);
 	changed |= ImGui::Checkbox("出た後もエミッタの移動についていく", &s.useLocalSpace);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オン: 剣先のオーラのように持ち主と一緒に動く\nオフ: 出た場所に残る（足跡・煙など）"); }
+	changed |= ImGui::Checkbox("エミッタの向きに合わせる", &s.followEmitterRotation);
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("オン: 「動き」の速度・「出る位置のずれ」・粒の向きを、ゲームで再生したときの向きで回す。\n"
+			"エディタで +Z（正面）に作れば、敵やキャラの向いている方へ出る（ビーム・突き・吐く息など）\n"
+			"上と両方オンにすると、出た後の粒も持ち主の回転についていく（持ち主が前後・左右に傾くと重力と地面も一緒に傾く）\n"
+			"オフ: 向きはワールドのまま（雨・煙など向きに関係ないもの）");
+	}
 	changed |= DrawFeatures(ModuleSection::Spawn, emitter);
 	return changed;
 }
@@ -1226,8 +1252,26 @@ bool ParticleEditor::DrawSectionLook(EmitterAsset& emitter)
 		es.vertexType = static_cast<MeshShape>(shape);
 		changed = true;
 	}
+	if (es.vertexType == MeshShape::Arc) {
+		ImGui::Indent();
+		changed |= ImGui::DragFloat("弧の角度 (度)", &es.arc.angle, kArcAngleDragSpeed,
+			ArcShapeSettings::kMinAngle, ArcShapeSettings::kMaxAngle, "%.0f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("上（+Y）を中心に左右へひらく角度。大きいほど大振り"); }
+		changed |= ImGui::DragFloat("弧の太さ", &es.arc.thickness, kArcThicknessDragSpeed,
+			ArcShapeSettings::kMinThickness, ArcShapeSettings::kMaxThickness, "%.2f");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("一番太いところの幅（外側の半径に対する割合）。両端は細くなる"); }
+		ImGui::TextDisabled("テクスチャは左端が振り始め、右端が振りの先頭（slash.png が合う）");
+		ImGui::Unindent();
+	}
 	changed |= ImGui::Checkbox("いつもカメラの方を向く", &r.useBillboard);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると「向き」の回転どおりに置かれる（地面に沿うリングなど）"); }
+	if (!r.useBillboard) {
+		changed |= ImGui::Checkbox("エミッタの向きに合わせて回す", &r.alignToEmitter);
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("「向き」の回転のあとに、エミッタ（ゲームで再生するときの回転）の向きも掛ける。\n"
+				"斬撃をキャラの向きに合わせるときに使う");
+		}
+	}
 	changed |= ImGui::Checkbox("テクスチャを上下反転", &r.flipY);
 	changed |= DrawFeatures(ModuleSection::Look, emitter);
 	return changed;
@@ -1397,6 +1441,21 @@ bool ParticleEditor::DrawFeatureBody(Feature feature, EmitterAsset& emitter)
 		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("オフにすると、上の「発生のしかた」とあわせて両方で出す"); }
 		ImGui::Checkbox("プレビューでエミッタを動かす", &previewMove_);
 		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("プレビューだけの設定（保存されない）。「表示設定」でも変えられる"); }
+		break;
+	}
+	case Feature::Ribbon: {
+		RibbonFeature& f = emitter.render.ribbon;
+		int facing = static_cast<int>(f.facing);
+		if (ImGui::Combo("帯の向き", &facing, kRibbonFacingNames, IM_ARRAYSIZE(kRibbonFacingNames))) {
+			f.facing = static_cast<RibbonFacing>(facing);
+			changed = true;
+		}
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("カメラ：どこから見ても同じ太さ（弾の尾・光の筋）\n"
+				"エミッタの軸：粒が生まれたときのエミッタの向きに広げる（剣の刃に合わせると剣の軌跡になる）");
+		}
+		ImGui::TextDisabled("幅は「大きさ」の X、色と透明度は粒の色");
+		ImGui::TextDisabled("テクスチャは右端が新しい側、左端が古い側");
 		break;
 	}
 	case Feature::ColorRandom: {

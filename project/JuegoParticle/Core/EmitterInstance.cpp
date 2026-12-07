@@ -316,8 +316,9 @@ void EmitterInstance::SampleShape(const SpawnShapeFeature& shape, Vec3& offset, 
 
 	// 形の傾き → エミッタの回転
 	const Vec3 tilt = shape.rotate * kDegToRad;
-	offset = RotateEuler(RotateEuler(offset, tilt), transform_.rotate);
-	direction = RotateEuler(RotateEuler(direction, tilt), transform_.rotate);
+	const Vec3 rotate = SimulationRotation(asset_->emitterSpawn, transform_.rotate);
+	offset = RotateEuler(RotateEuler(offset, tilt), rotate);
+	direction = RotateEuler(RotateEuler(direction, tilt), rotate);
 }
 
 bool EmitterInstance::ApplyVortex(Particle& p, float dt, const Vec3& center, const Vec3& axis) const
@@ -385,13 +386,15 @@ void EmitterInstance::RecordEvent(ParticleEventType type, const Particle& p)
 	e.type = type;
 	e.particleId = p.id;
 	e.position = ToWorld(p.position);
-	e.velocity = p.velocity;
+	e.velocity = RotatesInLocalSpace(asset_->emitterSpawn) ? RotateEuler(p.velocity, transform_.rotate) : p.velocity;
 	events_.push_back(e);
 }
 
 Vec3 EmitterInstance::ToWorld(const Vec3& position) const
 {
-	return (asset_ && asset_->emitterSpawn.useLocalSpace) ? position + transform_.translate : position;
+	if (!asset_ || !asset_->emitterSpawn.useLocalSpace) { return position; }
+	const Vec3 rotated = RotatesInLocalSpace(asset_->emitterSpawn) ? RotateEuler(position, transform_.rotate) : position;
+	return rotated + transform_.translate;
 }
 
 bool EmitterInstance::ApplyFloor(Particle& p, float floorY, bool& hit) const
@@ -428,12 +431,18 @@ Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 
 	// ローカル空間ならエミッタ基準の相対座標、ワールド空間ならそのまま
 	Vec3 pos = spawn.useLocalSpace ? worldOrigin - transform_.translate : worldOrigin;
+	// 回転にもついていくローカル空間は、エミッタの回転を含まない座標（移動距離ごとに出した点を戻す）
+	if (RotatesInLocalSpace(spawn)) { pos = InverseRotateEuler(pos, transform_.rotate); }
 	if (spawn.useRandomPosition) {
 		pos.x += random_.Range(-kRandomPositionExtent, kRandomPositionExtent);
 		pos.y += random_.Range(-kRandomPositionExtent, kRandomPositionExtent);
 		pos.z += random_.Range(-kRandomPositionExtent, kRandomPositionExtent);
 	}
-	pos += random_.Pick(pSpawn.initialOffsetRandom, pSpawn.initialOffset);
+	// エミッタの向きに合わせるときは、ずれ・速度をエミッタの回転で回す（ローカル空間で回転についていくときは描くときに回す）
+	const bool follow = spawn.followEmitterRotation;
+	const Vec3 rotate = SimulationRotation(spawn, transform_.rotate);
+	const Vec3 spawnOffset = random_.Pick(pSpawn.initialOffsetRandom, pSpawn.initialOffset);
+	pos += follow ? RotateEuler(spawnOffset, rotate) : spawnOffset;
 	// 発生の形（外向きの速さは下で速度に足す）
 	Vec3 outward{};
 	if (spawn.shape.enabled) {
@@ -453,9 +462,17 @@ Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 	}
 	p.initialScale = p.scale;
 	p.initialColor = p.color;
+	const RibbonFeature& ribbon = asset_->render.ribbon;
+	if (ribbon.enabled && ribbon.facing != RibbonFacing::Camera) {
+		const Vec3 localAxis = ribbon.facing == RibbonFacing::EmitterX ? Vec3{ 1.0f, 0.0f, 0.0f }
+			: ribbon.facing == RibbonFacing::EmitterY ? Vec3{ 0.0f, 1.0f, 0.0f }
+			: Vec3{ 0.0f, 0.0f, 1.0f };
+		p.ribbonAxis = RotateEuler(localAxis, rotate);
+	}
 	p.color = Multiply(p.color, params_.color);
 
-	p.velocity = (random_.Pick(update.velocityRandom, update.velocity) + outward) * params_.speed + inheritedVelocity_;
+	const Vec3 velocity = random_.Pick(update.velocityRandom, update.velocity);
+	p.velocity = ((follow ? RotateEuler(velocity, rotate) : velocity) + outward) * params_.speed + inheritedVelocity_;
 	p.rotationSpeed = random_.Pick(update.rotationRandom, update.rotationSpeed);
 	p.scaleSpeed = random_.Pick(update.scaleRandom, update.scaleSpeed) * params_.size;
 
@@ -475,9 +492,10 @@ void EmitterInstance::UpdateParticles(float dt)
 	Vec3 vortexCenter{};
 	Vec3 vortexAxis = kUp;
 	if (update.vortex.enabled) {
-		vortexCenter = RotateEuler(update.vortex.centerOffset, transform_.rotate);
+		const Vec3 rotate = SimulationRotation(asset_->emitterSpawn, transform_.rotate);
+		vortexCenter = RotateEuler(update.vortex.centerOffset, rotate);
 		if (!localSpace) { vortexCenter += transform_.translate; }
-		vortexAxis = RotateEuler(RotateEuler(kUp, update.vortex.axisTilt * kDegToRad), transform_.rotate);
+		vortexAxis = RotateEuler(RotateEuler(kUp, update.vortex.axisTilt * kDegToRad), rotate);
 	}
 	// 床の高さ（粒子と同じ座標系で）
 	float floorY = 0.0f;

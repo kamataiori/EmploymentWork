@@ -1,4 +1,5 @@
 #include "ParticleRendererDX12.h"
+#include "../Core/EmitterInstance.h"
 #include "../Core/ParticleWorld.h"
 
 #include <algorithm>
@@ -23,6 +24,17 @@ enum RootParam : UINT {
 	kRootTexture = 2,    // t0 (PS) Texture2D
 	kRootParamCount,
 };
+
+// 弧（斬撃）の形
+constexpr float kArcSegmentsPerDegree = 96.0f / 360.0f; // 1周を 96 分割する細かさ
+constexpr uint32_t kArcMinSegments = 8;
+constexpr float kArcOuterRadius = 1.0f;
+// 太さの変わり方：sin(π * u^skew)。2 にすると太いところが振りの先頭寄り（u ≒ 0.7）になる
+constexpr float kArcTaperSkew = 2.0f;
+// 弧の頂点の使い回しのキー（角度を 0.1 度、太さを 0.001 単位で丸める）
+constexpr float kArcAngleKeyScale = 10.0f;
+constexpr float kArcThicknessKeyScale = 1000.0f;
+constexpr int kArcThicknessKeyRange = 1001; // 太さのキーは 0〜1000
 
 // 形状ごとの分割数・寸法（旧 ParticleManager と同じ値）
 constexpr uint32_t kRingDivide = 32;
@@ -86,8 +98,21 @@ D3D12_BLEND_DESC MakeBlendDesc(BlendMode mode)
 
 bool ParticleRendererDX12::BatchKey::operator<(const BatchKey& o) const
 {
-	return std::tie(shape, blendMode, texturePath) < std::tie(o.shape, o.blendMode, o.texturePath);
+	return std::tie(shape, arcKey, blendMode, texturePath) < std::tie(o.shape, o.arcKey, o.blendMode, o.texturePath);
 }
+
+namespace {
+
+int ArcMeshKey(const ArcShapeSettings& arc)
+{
+	const int angle = static_cast<int>(std::lround(
+		std::clamp(arc.angle, ArcShapeSettings::kMinAngle, ArcShapeSettings::kMaxAngle) * kArcAngleKeyScale));
+	const int thickness = static_cast<int>(std::lround(
+		std::clamp(arc.thickness, ArcShapeSettings::kMinThickness, ArcShapeSettings::kMaxThickness) * kArcThicknessKeyScale));
+	return angle * kArcThicknessKeyRange + thickness;
+}
+
+} // namespace
 
 ParticleRendererDX12::ParticleRendererDX12(IParticleGfx& gfx, const RendererDesc& desc)
 	: gfx_(gfx)
@@ -102,6 +127,12 @@ ParticleRendererDX12::ParticleRendererDX12(IParticleGfx& gfx, const RendererDesc
 	CreateMeshes();
 	CreateMaterial();
 	valid_ = true;
+
+	// 帯は無くてもほかは描けるので、失敗しても valid_ はそのまま
+	ribbonValid_ = CreateRibbonPipelines();
+	if (!ribbonValid_) {
+		gfx_.Log("[jparticle] ribbon (trail) drawing is unavailable");
+	}
 
 	// GPU シミュレーションは無くても CPU の粒は描けるので、失敗しても valid_ はそのまま
 	if (desc_.enableGpuSimulation) {
@@ -196,10 +227,15 @@ bool ParticleRendererDX12::BuildPipelines(ID3D12RootSignature* rootSignature, co
 		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
 		{ "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT,    0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
 	};
+	return BuildPipelines(rootSignature, vs, ps, { inputElements, static_cast<UINT>(std::size(inputElements)) }, out);
+}
 
+bool ParticleRendererDX12::BuildPipelines(ID3D12RootSignature* rootSignature, const std::vector<uint8_t>& vs,
+	const std::vector<uint8_t>& ps, const D3D12_INPUT_LAYOUT_DESC& inputLayout, PipelineArray& out)
+{
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
 	desc.pRootSignature = rootSignature;
-	desc.InputLayout = { inputElements, static_cast<UINT>(std::size(inputElements)) };
+	desc.InputLayout = inputLayout;
 	desc.VS = { vs.data(), vs.size() };
 	desc.PS = { ps.data(), ps.size() };
 	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -226,22 +262,28 @@ bool ParticleRendererDX12::BuildPipelines(ID3D12RootSignature* rootSignature, co
 	return true;
 }
 
+ParticleRendererDX12::MeshBuffer ParticleRendererDX12::UploadMesh(const std::vector<VertexData>& vertices)
+{
+	MeshBuffer mesh;
+	const size_t bytes = sizeof(VertexData) * vertices.size();
+	mesh.resource = CreateUploadBuffer(bytes);
+	if (!mesh.resource) { return mesh; }
+	void* mapped = nullptr;
+	mesh.resource->Map(0, nullptr, &mapped);
+	std::memcpy(mapped, vertices.data(), bytes);
+	mesh.resource->Unmap(0, nullptr);
+	mesh.view.BufferLocation = mesh.resource->GetGPUVirtualAddress();
+	mesh.view.SizeInBytes = static_cast<UINT>(bytes);
+	mesh.view.StrideInBytes = sizeof(VertexData);
+	mesh.vertexCount = static_cast<uint32_t>(vertices.size());
+	return mesh;
+}
+
 void ParticleRendererDX12::CreateMeshes()
 {
 	auto upload = [this](MeshShape shape, const std::vector<VertexData>& vertices) {
-		MeshBuffer mesh;
-		const size_t bytes = sizeof(VertexData) * vertices.size();
-		mesh.resource = CreateUploadBuffer(bytes);
-		if (!mesh.resource) { return; }
-		void* mapped = nullptr;
-		mesh.resource->Map(0, nullptr, &mapped);
-		std::memcpy(mapped, vertices.data(), bytes);
-		mesh.resource->Unmap(0, nullptr);
-		mesh.view.BufferLocation = mesh.resource->GetGPUVirtualAddress();
-		mesh.view.SizeInBytes = static_cast<UINT>(bytes);
-		mesh.view.StrideInBytes = sizeof(VertexData);
-		mesh.vertexCount = static_cast<uint32_t>(vertices.size());
-		meshes_[shape] = std::move(mesh);
+		MeshBuffer mesh = UploadMesh(vertices);
+		if (mesh.resource) { meshes_[shape] = std::move(mesh); }
 	};
 
 	// ----- Plane（±1 の四角形） -----
@@ -365,17 +407,25 @@ D3D12_GPU_DESCRIPTOR_HANDLE ParticleRendererDX12::GetTexture(const std::string& 
 	return handle;
 }
 
+std::string ParticleRendererDX12::ResolveTexturePath(const EmitterSettingsModule& settings) const
+{
+	return settings.textureFilePath.empty() ? desc_.defaultTexturePath : settings.textureFilePath;
+}
+
 ParticleRendererDX12::Batch* ParticleRendererDX12::GetOrCreateBatch(const EmitterSettingsModule& settings)
 {
 	BatchKey key;
-	key.texturePath = settings.textureFilePath.empty() ? desc_.defaultTexturePath : settings.textureFilePath;
+	key.texturePath = ResolveTexturePath(settings);
 	key.blendMode = settings.blendMode;
 	key.shape = settings.vertexType;
+	key.arcKey = settings.vertexType == MeshShape::Arc ? ArcMeshKey(settings.arc) : 0;
 
 	auto it = batches_.find(key);
 	if (it != batches_.end()) { return &it->second; }
 
 	Batch batch;
+	batch.mesh = GetMesh(settings);
+	if (!batch.mesh) { return nullptr; }
 	batch.texture = GetTexture(key.texturePath);
 	if (batch.texture.ptr == 0) { return nullptr; }
 
@@ -408,6 +458,51 @@ const ParticleRendererDX12::MeshBuffer* ParticleRendererDX12::FindMesh(MeshShape
 	return it != meshes_.end() ? &it->second : nullptr;
 }
 
+const ParticleRendererDX12::MeshBuffer* ParticleRendererDX12::GetMesh(const EmitterSettingsModule& settings)
+{
+	if (settings.vertexType != MeshShape::Arc) { return FindMesh(settings.vertexType); }
+
+	const int key = ArcMeshKey(settings.arc);
+	auto it = arcMeshes_.find(key);
+	if (it != arcMeshes_.end()) { return &it->second; }
+
+	// 三日月形：外側は半径 1 の弧、内側は u に沿って太さが変わる（両端は 0）
+	const float angle = std::clamp(settings.arc.angle, ArcShapeSettings::kMinAngle, ArcShapeSettings::kMaxAngle) * kDegToRad;
+	const float thickness = std::clamp(settings.arc.thickness, ArcShapeSettings::kMinThickness, ArcShapeSettings::kMaxThickness);
+	const uint32_t segments = (std::max)(kArcMinSegments,
+		static_cast<uint32_t>(std::ceil(angle / kDegToRad * kArcSegmentsPerDegree)));
+	const float halfPi = std::numbers::pi_v<float> * 0.5f;
+	const float startAngle = halfPi + angle * 0.5f; // u = 0（左端）。+Y を中心に左から右へ
+	auto point = [&](float u, bool outer, float (&pos)[4], float (&uv)[2]) {
+		const float a = startAngle - angle * u;
+		const float taper = std::sin(std::numbers::pi_v<float> * std::pow(u, kArcTaperSkew));
+		const float radius = outer ? kArcOuterRadius : kArcOuterRadius - thickness * taper;
+		pos[0] = std::cos(a) * radius;
+		pos[1] = std::sin(a) * radius;
+		pos[2] = 0.0f;
+		pos[3] = 1.0f;
+		uv[0] = u;
+		uv[1] = outer ? 0.0f : 1.0f;
+	};
+	std::vector<VertexData> v;
+	v.reserve(segments * 6);
+	for (uint32_t i = 0; i < segments; ++i) {
+		const float u0 = static_cast<float>(i) / segments;
+		const float u1 = static_cast<float>(i + 1) / segments;
+		VertexData o0{}, o1{}, i0{}, i1{};
+		point(u0, true, o0.position, o0.texcoord);
+		point(u1, true, o1.position, o1.texcoord);
+		point(u0, false, i0.position, i0.texcoord);
+		point(u1, false, i1.position, i1.texcoord);
+		for (VertexData* d : { &o0, &o1, &i0, &i1 }) { d->normal[2] = 1.0f; }
+		v.push_back(o0); v.push_back(o1); v.push_back(i0);
+		v.push_back(i0); v.push_back(o1); v.push_back(i1);
+	}
+	MeshBuffer mesh = UploadMesh(v);
+	if (!mesh.resource) { return nullptr; }
+	return &arcMeshes_.emplace(key, std::move(mesh)).first->second;
+}
+
 ID3D12PipelineState* ParticleRendererDX12::SelectPipeline(const PipelineArray& pipelines, BlendMode mode) const
 {
 	const size_t index = static_cast<size_t>(mode);
@@ -429,6 +524,8 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 	const Mat4 identity = MakeIdentity();
 
 	BeginGpuFrame();
+	ribbonDraws_.clear();
+	ribbonConstants_ = 0;
 	world.ForEachEmitter([&](const EmitterInstance& emitter, const SystemInstance&) {
 		if (emitter.IsGpu()) {
 			PrepareGpuEmitter(emitter, camera, billboard);
@@ -436,6 +533,10 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 		}
 		const EmitterAsset* asset = emitter.GetAsset();
 		if (!asset || emitter.GetParticles().empty() || !emitter.IsVisible()) { return; }
+		if (asset->render.ribbon.enabled) {
+			PrepareRibbon(emitter, camera);
+			return;
+		}
 
 		Batch* batch = GetOrCreateBatch(asset->emitterSettings);
 		if (!batch) { return; }
@@ -444,12 +545,19 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 		const bool localSpace = asset->emitterSpawn.useLocalSpace;
 		const float flipY = asset->render.flipY ? 1.0f : 0.0f;
 		const Vec3& emitterPos = emitter.GetTransform().translate;
+		// エミッタの向きに合わせる：粒の回転のあとにエミッタの回転（X → Y → Z）を掛ける
+		const bool alignToEmitter = AlignsToEmitter(*asset);
+		// ローカル空間で回転にもついていくときは、粒の位置もエミッタの回転で回してから置く
+		const bool rotateLocal = RotatesInLocalSpace(asset->emitterSpawn);
+		const Vec3& emitterRotation = emitter.GetTransform().rotate;
+		const Mat4 emitterRotate = (alignToEmitter || rotateLocal) ? MakeAffine({ 1.0f, 1.0f, 1.0f }, emitterRotation, {}) : identity;
 
 		for (const Particle& p : emitter.GetParticles()) {
 			if (!p.active) { continue; }
 			if (batch->count >= desc_.maxInstancesPerBatch) { break; }
 
 			Vec3 position = p.position;
+			if (rotateLocal) { position = RotateEuler(position, emitterRotation); }
 			if (localSpace) { position += emitterPos; }
 
 			// world = S * Billboard * R * T（旧実装と同じ順）
@@ -459,6 +567,7 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 			}
 			else {
 				rotate = Multiply(MakeRotateZ(p.rotation.z), Multiply(MakeRotateY(p.rotation.y), MakeRotateX(p.rotation.x)));
+				if (alignToEmitter) { rotate = Multiply(rotate, emitterRotate); }
 			}
 			const Mat4 worldMatrix = Multiply(Multiply(Multiply(
 				MakeScale(p.scale), useBillboard ? billboard : identity), rotate), MakeTranslate(position));
@@ -490,6 +599,7 @@ void ParticleRendererDX12::Draw()
 	ID3D12GraphicsCommandList* cmd = gfx_.GetCommandList();
 	// GPU の粒：計算（コンピュート）→ 描画（ExecuteIndirect）
 	DrawGpu(cmd);
+	DrawRibbons(cmd);
 	if (preparedInstanceCount_ == 0) { return; }
 
 	cmd->SetGraphicsRootSignature(rootSignature_.Get());
@@ -498,7 +608,7 @@ void ParticleRendererDX12::Draw()
 
 	for (const auto& [key, batch] : batches_) {
 		if (batch.count == 0) { continue; }
-		const MeshBuffer* mesh = FindMesh(key.shape);
+		const MeshBuffer* mesh = batch.mesh;
 		if (!mesh) { continue; }
 
 		cmd->SetPipelineState(SelectPipeline(pipelines_, key.blendMode));

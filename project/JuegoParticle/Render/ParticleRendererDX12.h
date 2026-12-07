@@ -33,6 +33,10 @@ struct RendererDesc {
 	// GPU シミュレーション用（エミッタの「計算する場所」が GPU のとき）
 	std::wstring gpuVertexShaderPath = L"JuegoParticle/Render/Shaders/JParticleGPU.VS.hlsl";
 	std::wstring simulationShaderPath = L"JuegoParticle/Render/Shaders/JParticleSim.CS.hlsl";
+	// 帯でつなぐ（トレイル）用。ピクセルシェーダーは pixelShaderPath と同じものを使う
+	std::wstring ribbonVertexShaderPath = L"JuegoParticle/Render/Shaders/JParticleRibbon.VS.hlsl";
+	// 帯1本あたりの最大の点の数（超えた古い側は描かない）
+	uint32_t maxRibbonPoints = 4096;
 	bool enableGpuSimulation = true;
 	// テクスチャ未指定のエミッタに使うテクスチャ
 	std::string defaultTexturePath = "Resources/ParticleTexture/smoke.png";
@@ -105,6 +109,21 @@ private:
 		float normal[3];
 	};
 
+	// 帯（トレイル）の頂点。位置はワールド
+	struct RibbonVertex {
+		float position[4];
+		float texcoord[2];
+		float color[4];
+	};
+
+	// 帯1本分の描画
+	struct RibbonDraw {
+		D3D12_VERTEX_BUFFER_VIEW view{};
+		uint32_t vertexCount = 0;
+		BlendMode blendMode = BlendMode::Normal;
+		D3D12_GPU_DESCRIPTOR_HANDLE texture{};
+	};
+
 	struct ParticleForGPU {
 		Mat4  wvp;
 		Mat4  world;
@@ -131,10 +150,12 @@ private:
 		std::string texturePath;
 		BlendMode blendMode = BlendMode::Normal;
 		MeshShape shape = MeshShape::Plane;
+		int arcKey = 0; // 弧のときの形（ArcMeshKey）。弧以外は 0
 		bool operator<(const BatchKey& o) const;
 	};
 
 	struct Batch {
+		const MeshBuffer* mesh = nullptr;
 		D3D12_GPU_DESCRIPTOR_HANDLE texture{};
 		Microsoft::WRL::ComPtr<ID3D12Resource> instanceBuffer;
 		ParticleForGPU* mapped = nullptr;
@@ -148,10 +169,19 @@ private:
 	bool CreatePipelines();
 	bool CreateRootSignatureFromDesc(const D3D12_ROOT_SIGNATURE_DESC& desc, Microsoft::WRL::ComPtr<ID3D12RootSignature>& out);
 	bool BuildPipelines(ID3D12RootSignature* rootSignature, const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps, PipelineArray& out);
+	bool BuildPipelines(ID3D12RootSignature* rootSignature, const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps,
+		const D3D12_INPUT_LAYOUT_DESC& inputLayout, PipelineArray& out);
 	ID3D12PipelineState* SelectPipeline(const PipelineArray& pipelines, BlendMode mode) const;
 	void CreateMeshes();
+	MeshBuffer UploadMesh(const std::vector<VertexData>& vertices);
+	// 形の頂点（弧は角度・太さごとに作って使い回す）
+	const MeshBuffer* GetMesh(const EmitterSettingsModule& settings);
+	bool CreateRibbonPipelines();
+	void PrepareRibbon(const EmitterInstance& emitter, const CameraParams& camera);
+	void DrawRibbons(ID3D12GraphicsCommandList* cmd);
 	void CreateMaterial();
 	Batch* GetOrCreateBatch(const EmitterSettingsModule& settings);
+	std::string ResolveTexturePath(const EmitterSettingsModule& settings) const;
 	D3D12_GPU_DESCRIPTOR_HANDLE GetTexture(const std::string& path);
 	Microsoft::WRL::ComPtr<ID3D12Resource> CreateUploadBuffer(size_t sizeInBytes);
 	const MeshBuffer* FindMesh(MeshShape shape) const;
@@ -213,7 +243,7 @@ private:
 		bool visible = true;
 		D3D12_GPU_VIRTUAL_ADDRESS drawConstants = 0;
 		BlendMode blendMode = BlendMode::Normal;
-		MeshShape shape = MeshShape::Plane;
+		const MeshBuffer* mesh = nullptr;
 		D3D12_GPU_DESCRIPTOR_HANDLE texture{};
 	};
 
@@ -238,11 +268,19 @@ private:
 	std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, static_cast<size_t>(BlendMode::Count)> pipelines_;
 
 	std::unordered_map<MeshShape, MeshBuffer> meshes_;
+	std::map<int, MeshBuffer> arcMeshes_; // キーは ArcMeshKey（角度と太さを丸めたもの）
 	Microsoft::WRL::ComPtr<ID3D12Resource> materialBuffer_;
 	std::map<BatchKey, Batch> batches_;
 	std::unordered_map<std::string, D3D12_GPU_DESCRIPTOR_HANDLE> textures_;
 
 	uint32_t preparedInstanceCount_ = 0;
+
+	// 帯でつなぐ（トレイル）
+	bool ribbonValid_ = false;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> ribbonRootSignature_;
+	PipelineArray ribbonPipelines_;
+	std::vector<RibbonDraw> ribbonDraws_;
+	D3D12_GPU_VIRTUAL_ADDRESS ribbonConstants_ = 0;
 
 	// GPU シミュレーション
 	bool gpuValid_ = false;

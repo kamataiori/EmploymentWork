@@ -61,6 +61,7 @@ enum GpuSimFlag : uint32_t {
 	kFlagFloor = 1u << 18,
 	kFlagFloorKill = 1u << 19,
 	kFlagGradient = 1u << 20,
+	kFlagFollowRotation = 1u << 21,
 };
 
 // 描画シェーダーのフラグ（JParticleGPU.VS.hlsl の D_*）
@@ -68,6 +69,8 @@ enum GpuDrawFlag : uint32_t {
 	kDrawBillboard = 1u << 0,
 	kDrawFlipY = 1u << 1,
 	kDrawFade = 1u << 2,
+	kDrawAlignToEmitter = 1u << 3,
+	kDrawRotateLocal = 1u << 4, // ローカル空間の粒の位置をエミッタの回転で回す
 };
 
 // 計算シェーダーのルートパラメータ
@@ -154,6 +157,7 @@ static_assert(sizeof(SimConstants) == kSimConstantsVec4Count * sizeof(Vec4), "Si
 struct DrawConstants {
 	Mat4 viewProjection;
 	Mat4 billboard;
+	Mat4 emitterRotation; // エミッタの向きに合わせるときの回転（X → Y → Z）
 	Vec4 emitterOffset;
 	UInt4 flags;
 };
@@ -307,6 +311,7 @@ SimConstants MakeBaseConstants(const EmitterAsset& asset, uint32_t capacity, uin
 	flagIf(update.floor.enabled, kFlagFloor);
 	flagIf(update.floor.killOnHit, kFlagFloorKill);
 	flagIf(render.colorGradient.IsActive(), kFlagGradient);
+	flagIf(spawn.followEmitterRotation, kFlagFollowRotation);
 
 	c.counts = { vertexCount, capacity, 0, flags };
 	c.counts2.x = static_cast<uint32_t>(spawn.shape.shape);
@@ -347,8 +352,10 @@ void ApplyStep(SimConstants& c, const EmitterAsset& asset, const GpuStep& step)
 	const bool localSpace = asset.emitterSpawn.useLocalSpace;
 
 	c.timeInfo = { step.dt, step.time, sim::kRandomPositionExtent, sim::kGravity };
+	// ローカル空間で回転にもついていくときは計算では回さず、描くときに回す（CPU と同じ）
+	const Vec3 rotate = SimulationRotation(asset.emitterSpawn, t.rotate);
 	c.emitterPos = ToVec4(t.translate);
-	c.emitterRot = ToVec4(t.rotate);
+	c.emitterRot = ToVec4(rotate);
 	c.velocity.w = step.params.speed;
 	c.scale.w = step.params.size;
 	c.paramColor = step.params.color;
@@ -356,9 +363,9 @@ void ApplyStep(SimConstants& c, const EmitterAsset& asset, const GpuStep& step)
 
 	if (update.vortex.enabled) {
 		const Vec3 up{ 0.0f, 1.0f, 0.0f };
-		Vec3 center = RotateEuler(update.vortex.centerOffset, t.rotate);
+		Vec3 center = RotateEuler(update.vortex.centerOffset, rotate);
 		if (!localSpace) { center += t.translate; }
-		const Vec3 axis = RotateEuler(RotateEuler(up, update.vortex.axisTilt * kDegToRad), t.rotate);
+		const Vec3 axis = RotateEuler(RotateEuler(up, update.vortex.axisTilt * kDegToRad), rotate);
 		c.vortexCenter = ToVec4(center, update.vortex.orbitSpeed);
 		c.vortexAxis = ToVec4(axis, update.vortex.pullSpeed);
 	}
@@ -614,12 +621,13 @@ void ParticleRendererDX12::Transition(ID3D12GraphicsCommandList* cmd, GpuBuffer&
 void ParticleRendererDX12::BeginGpuFrame()
 {
 	gpuWorks_.clear();
-	if (!gpuValid_) { return; }
+	// 定数・頂点の置き場は帯（トレイル）でも使うので、GPU シミュレーションが使えなくても進める
 	++frameCounter_;
 	GpuFrame& frame = gpuFrames_[frameCounter_ % kFramesInFlight];
 
 	// kFramesInFlight フレーム前の置き場はもう GPU が使い終わっている
 	for (UploadChunk& c : frame.chunks) { c.used = 0; }
+	if (!gpuValid_) { return; }
 
 	// 生きている粒の数を受け取る
 	if (frame.readback && !frame.readbackIds.empty()) {
@@ -658,7 +666,7 @@ void ParticleRendererDX12::PrepareGpuEmitter(const EmitterInstance& emitter, con
 		}
 		return;
 	}
-	const MeshBuffer* mesh = FindMesh(asset->emitterSettings.vertexType);
+	const MeshBuffer* mesh = GetMesh(asset->emitterSettings);
 	if (!mesh) { return; }
 
 	const uint32_t capacity = std::clamp(asset->emitterSettings.gpuMaxParticles,
@@ -672,7 +680,7 @@ void ParticleRendererDX12::PrepareGpuEmitter(const EmitterInstance& emitter, con
 	work.state = state;
 	work.visible = emitter.IsVisible();
 	work.blendMode = asset->emitterSettings.blendMode;
-	work.shape = asset->emitterSettings.vertexType;
+	work.mesh = mesh;
 	work.texture = GetTexture(asset->emitterSettings.textureFilePath.empty()
 		? desc_.defaultTexturePath : asset->emitterSettings.textureFilePath);
 
@@ -698,8 +706,17 @@ void ParticleRendererDX12::PrepareGpuEmitter(const EmitterInstance& emitter, con
 				const GpuSpawn& spawn = step.spawns[index];
 				// 容量を超える数は出せないので、ディスパッチを無駄に大きくしない
 				*counts[k] = (std::min)(spawn.count, capacity);
-				e.spawnFrom[k] = ToVec4(spawn.from);
-				e.spawnTo[k] = ToVec4(spawn.to);
+				Vec3 from = spawn.from;
+				Vec3 to = spawn.to;
+				// 回転にもついていくローカル空間：計算シェーダーは「点 - エミッタ位置」をそのまま使うので、
+				// エミッタの回転を含まない座標になるよう先に逆回転しておく（CPU の MakeParticle と同じ）
+				if (RotatesInLocalSpace(asset->emitterSpawn)) {
+					const Vec3& center = step.transform.translate;
+					from = center + InverseRotateEuler(from - center, step.transform.rotate);
+					to = center + InverseRotateEuler(to - center, step.transform.rotate);
+				}
+				e.spawnFrom[k] = ToVec4(from);
+				e.spawnTo[k] = ToVec4(to);
 				spawnTotal += *counts[k];
 			}
 
@@ -733,6 +750,9 @@ void ParticleRendererDX12::PrepareGpuEmitter(const EmitterInstance& emitter, con
 		if (asset->render.useBillboard) { flags |= kDrawBillboard; }
 		if (asset->render.flipY) { flags |= kDrawFlipY; }
 		if (desc_.applyLifetimeFade) { flags |= kDrawFade; }
+		if (AlignsToEmitter(*asset)) { flags |= kDrawAlignToEmitter; }
+		if (RotatesInLocalSpace(asset->emitterSpawn)) { flags |= kDrawRotateLocal; }
+		d.emitterRotation = MakeAffine({ 1.0f, 1.0f, 1.0f }, emitter.GetTransform().rotate, {});
 		d.flags.x = flags;
 		std::memcpy(a.cpu, &d, sizeof(DrawConstants));
 		work.drawConstants = a.gpu;
@@ -775,6 +795,18 @@ void ParticleRendererDX12::DrawGpu(ID3D12GraphicsCommandList* cmd)
 
 	// ----- 計算 -----
 	GpuFrame& frame = gpuFrames_[frameCounter_ % kFramesInFlight];
+
+	// 読み戻し先は、コピーを記録する前に今フレームの数だけ用意しておく。
+	// 途中で作り直すと、記録済みのコピーが解放されたバッファを指して GPU が落ちる（デバイス消失）。
+	// 作り直す古いバッファは kFramesInFlight フレーム前のもので、GPU は使い終わっている
+	const size_t readbackNeeded = static_cast<size_t>(std::count_if(gpuWorks_.begin(), gpuWorks_.end(),
+		[](const GpuWork& w) { return !w.dispatches.empty(); }));
+	if (readbackNeeded > frame.readbackSlots) {
+		const size_t slots = (std::max)(readbackNeeded, frame.readbackSlots * 2);
+		frame.readback = CreateReadbackBuffer(slots * kCounterBufferSize);
+		frame.readbackSlots = frame.readback ? slots : 0;
+	}
+
 	bool computeBound = false;
 	for (GpuWork& work : gpuWorks_) {
 		if (work.dispatches.empty()) { continue; }
@@ -808,12 +840,7 @@ void ParticleRendererDX12::DrawGpu(ID3D12GraphicsCommandList* cmd)
 
 		// 生きている粒の数を読み戻す（数フレーム後の BeginGpuFrame で受け取る）
 		const size_t slot = frame.readbackIds.size();
-		if (slot >= frame.readbackSlots) {
-			const size_t slots = (std::max)(gpuWorks_.size(), frame.readbackSlots * 2);
-			frame.readback = CreateReadbackBuffer(slots * kCounterBufferSize);
-			frame.readbackSlots = frame.readback ? slots : 0;
-		}
-		if (frame.readback) {
+		if (frame.readback && slot < frame.readbackSlots) {
 			Transition(cmd, s.counters, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			cmd->CopyBufferRegion(frame.readback.Get(), slot * kCounterBufferSize, s.counters.resource.Get(), 0, kCounterBufferSize);
 			frame.readbackIds.push_back(work.instanceId);
@@ -845,7 +872,7 @@ void ParticleRendererDX12::DrawGpu(ID3D12GraphicsCommandList* cmd)
 	for (GpuWork& work : gpuWorks_) {
 		GpuEmitterState& s = *work.state;
 		if (!work.visible || !s.hasArgs || work.drawConstants == 0 || work.texture.ptr == 0) { continue; }
-		const MeshBuffer* mesh = FindMesh(work.shape);
+		const MeshBuffer* mesh = work.mesh;
 		if (!mesh) { continue; }
 
 		Transition(cmd, s.particles, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

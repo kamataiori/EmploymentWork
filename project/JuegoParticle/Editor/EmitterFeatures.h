@@ -31,6 +31,7 @@ enum class Feature {
 	SpawnRateCurve,  // 時間で発生量を変える
 	Prewarm,         // 最初から満ちた状態で始める
 	Notify,          // ゲームに知らせる
+	Ribbon,          // 帯でつなぐ（トレイル）
 	Count,
 };
 

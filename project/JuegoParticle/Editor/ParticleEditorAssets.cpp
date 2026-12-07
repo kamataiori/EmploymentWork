@@ -31,7 +31,8 @@ std::string KeyOf(bool isSystem, const std::string& name)
 // ===============================================
 // 作成
 // ===============================================
-std::string ParticleEditor::CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName)
+std::string ParticleEditor::CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName,
+	std::vector<std::string>* slotEmitters)
 {
 	if (templateIndex >= templates_.size()) { return {}; }
 	const EmitterTemplate& source = templates_[templateIndex];
@@ -56,6 +57,7 @@ std::string ParticleEditor::CreateEmitterFromTemplate(size_t templateIndex, cons
 		asset.name = helperNames[helper.suffix];
 		resolve(asset);
 		library_.AddEmitter(asset);
+		if (helper.addAsSlot && slotEmitters) { slotEmitters->push_back(asset.name); }
 	}
 
 	EmitterAsset asset = source.asset;
@@ -104,13 +106,17 @@ void ParticleEditor::CreateEffectFromTemplate(const std::string& requestedName, 
 
 	// 最初の Emitter は System 名の「NS_」を「NE_」にした名前
 	const std::string base = systemName.substr(std::string(kSystemNamePrefix).size());
-	const std::string emitterName = CreateEmitterFromTemplate(templateIndex, base);
+	std::vector<std::string> slotEmitters;
+	const std::string emitterName = CreateEmitterFromTemplate(templateIndex, base, &slotEmitters);
 
 	SystemAsset system;
 	system.name = systemName;
-	EmitterSlot slot;
-	slot.emitterName = emitterName;
-	system.emitters.push_back(slot);
+	slotEmitters.insert(slotEmitters.begin(), emitterName);
+	for (const std::string& name : slotEmitters) {
+		EmitterSlot slot;
+		slot.emitterName = name;
+		system.emitters.push_back(slot);
+	}
 	library_.AddSystem(system);
 
 	Open(AssetKind::System, systemName);

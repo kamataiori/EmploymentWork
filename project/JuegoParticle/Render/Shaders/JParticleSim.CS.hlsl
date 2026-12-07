@@ -39,6 +39,7 @@
 #define F_FLOOR             (1u << 18)
 #define F_FLOOR_KILL        (1u << 19)
 #define F_GRADIENT          (1u << 20)
+#define F_FOLLOW_ROTATION   (1u << 21) // 出る位置のずれ・速度をエミッタの回転で回す
 
 // 発生の形（SpawnShape と同じ並び）
 #define SHAPE_SPHERE 0
@@ -491,7 +492,8 @@ void Emit(uint id)
         float rz = RandomRange(rng, -extent, extent);
         pos += float3(rx, ry, rz);
     }
-    pos += Pick3(rng, F_OFFSET_RANDOM, gSim.offset.xyz, gSim.offsetMin.xyz, gSim.offsetMax.xyz);
+    float3 offset = Pick3(rng, F_OFFSET_RANDOM, gSim.offset.xyz, gSim.offsetMin.xyz, gSim.offsetMax.xyz);
+    pos += HasFlag(F_FOLLOW_ROTATION) ? RotateEuler(offset, gSim.emitterRot.xyz) : offset;
 
     float3 outward = float3(0.0f, 0.0f, 0.0f);
     if (HasFlag(F_SHAPE))
@@ -518,6 +520,10 @@ void Emit(uint id)
     p.color = color * gSim.paramColor;
 
     float3 velocity = Pick3(rng, F_VELOCITY_RANDOM, gSim.velocity.xyz, gSim.velocityMin.xyz, gSim.velocityMax.xyz);
+    if (HasFlag(F_FOLLOW_ROTATION))
+    {
+        velocity = RotateEuler(velocity, gSim.emitterRot.xyz);
+    }
     p.velocity = (velocity + outward) * gSim.velocity.w + gSim.inheritedVelocity.xyz;
     p.rotationSpeed = Pick3(rng, F_ROTSPEED_RANDOM, gSim.rotSpeed.xyz, gSim.rotSpeedMin.xyz, gSim.rotSpeedMax.xyz);
     p.scaleSpeed = Pick3(rng, F_SCALESPEED_RANDOM, gSim.scaleSpeed.xyz, gSim.scaleSpeedMin.xyz, gSim.scaleSpeedMax.xyz) * size;

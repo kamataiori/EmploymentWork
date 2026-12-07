@@ -52,6 +52,37 @@ const ImU32 kFpsWarnColor = IM_COL32(255, 220, 90, 255);
 const ImU32 kFpsBadColor = IM_COL32(255, 100, 100, 255);
 const ImU32 kFpsBackColor = IM_COL32(0, 0, 0, 150);
 
+// エミッタの向きの矢印（ビューポート）
+constexpr float kRadToDeg = 180.0f / kPi;
+constexpr float kAxisLengthPerDistance = 0.12f; // カメラ距離に対する矢印の長さ（ズームしても画面上でほぼ同じ大きさ）
+constexpr float kAxisNearClip = 0.05f;          // カメラからこれより手前（後ろ）の点は描かない
+constexpr float kAxisThickness = 2.5f;
+constexpr float kAxisHeadLength = 10.0f;        // 矢じりの長さ（ピクセル）
+constexpr float kAxisHeadHalfWidth = 5.0f;      // 矢じりの幅の半分（ピクセル）
+constexpr float kAxisMinScreenLength = 1.0f;    // これより短く見える矢印は矢じりを付けない
+constexpr float kAxisLabelOffset = 4.0f;
+constexpr float kAxisOriginRadius = 3.0f;
+const ImU32 kAxisForwardColor = IM_COL32(90, 160, 255, 255);
+const ImU32 kAxisUpColor = IM_COL32(110, 230, 110, 255);
+const ImU32 kAxisOriginColor = IM_COL32(255, 255, 255, 220);
+const ImU32 kAxisLabelBackColor = IM_COL32(0, 0, 0, 140);
+
+// 「向きを試す」ボタン（プレビューの回転を一発で変える。度）
+constexpr float kQuarterTurnDeg = 90.0f;
+constexpr float kHalfTurnDeg = 180.0f;
+struct PreviewFacing {
+	const char* label;
+	Vec3 rotateDeg;
+};
+constexpr PreviewFacing kPreviewFacings[] = {
+	{ "正面", { 0.0f, 0.0f, 0.0f } },
+	{ "右", { 0.0f, kQuarterTurnDeg, 0.0f } },
+	{ "後ろ", { 0.0f, kHalfTurnDeg, 0.0f } },
+	{ "左", { 0.0f, -kQuarterTurnDeg, 0.0f } },
+	{ "真上", { -kQuarterTurnDeg, 0.0f, 0.0f } },
+	{ "真下", { kQuarterTurnDeg, 0.0f, 0.0f } },
+};
+
 const char* const kSystemPrefix = "S:";
 const char* const kEmitterPrefix = "E:";
 
@@ -280,6 +311,9 @@ void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
 	const ImTextureID texture = host_.GetViewportTexture();
 	if (texture) {
 		dl->AddImage(texture, imageMin, imageMax);
+		if (showEmitterAxes_ && !openedName_.empty()) {
+			DrawEmitterAxes(dl, imageMin, imageMax);
+		}
 	}
 	else {
 		dl->AddText(ImVec2(imageMin.x + 8.0f, imageMin.y + 8.0f), IM_COL32(255, 120, 120, 255), "No viewport texture");
@@ -440,7 +474,27 @@ void ParticleEditor::DrawPreviewSettingsPopup()
 	ImGui::SeparatorText("発生位置（プレビュー用）");
 	bool moved = false;
 	moved |= ImGui::DragFloat3("位置", &previewTransform_.translate.x, 0.1f);
-	moved |= ImGui::DragFloat3("回転", &previewTransform_.rotate.x, 0.01f);
+	// 回転は度で編集する（ゲームの Transform.rotate はラジアン。中身は同じ向き）
+	Vec3 rotateDeg = previewTransform_.rotate * kRadToDeg;
+	if (ImGui::DragFloat3("回転 (度)", &rotateDeg.x, 1.0f, 0.0f, 0.0f, "%.0f")) {
+		previewTransform_.rotate = rotateDeg * kDegToRad;
+		moved = true;
+	}
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("X: 上下を向く（正で下向き）   Y: 左右を向く（正で右）   Z: 正面を軸に傾ける\n"
+			"ゲームの Transform.rotate と同じ向き（ゲームではラジアンで渡す）");
+	}
+	ImGui::TextUnformatted("向きを試す:");
+	for (const PreviewFacing& facing : kPreviewFacings) {
+		ImGui::SameLine();
+		if (ImGui::SmallButton(facing.label)) {
+			previewTransform_.rotate = facing.rotateDeg * kDegToRad;
+			moved = true;
+		}
+	}
+	ImGui::Checkbox("エミッタの向きを矢印で表示（青: 正面 +Z   緑: 上 +Y）", &showEmitterAxes_);
+	ImGui::TextDisabled("ゲームでは rotate.y = atan2(向き.x, 向き.z) か\n"
+		"MakeEffectTransform(位置, 向き) で、青い矢印がその向きになります");
 	ImGui::Checkbox("エミッタを動かす（円を描いて回る）", &previewMove_);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("移動距離ごとの発生や「エミッタの移動についていく」の確認用"); }
 	if (previewMove_) {
@@ -546,6 +600,62 @@ void ParticleEditor::RestartPreview()
 		previewHandle_ = world_->PlayEmitter(openedName_, CurrentPreviewTransform(), Lifetime::AutoRelease, previewParams_);
 	}
 	ApplyEmitterVisibility();
+}
+
+void ParticleEditor::DrawEmitterAxes(ImDrawList* dl, const ImVec2& imageMin, const ImVec2& imageMax) const
+{
+	const float width = imageMax.x - imageMin.x;
+	const float height = imageMax.y - imageMin.y;
+	if (width <= 0.0f || height <= 0.0f) { return; }
+
+	// プレビューのカメラ（オービットカメラ、左手系）でワールド座標 → 画面座標
+	const Vec3 forward = camera_.Forward();
+	const Vec3 right = camera_.Right();
+	const Vec3 up = camera_.Up();
+	const Vec3 cameraPos = camera_.target - forward * camera_.distance;
+	const float tanHalfFov = std::tan(camera_.fovY * 0.5f);
+	const float aspect = width / height;
+	auto project = [&](const Vec3& world, ImVec2& out) {
+		const Vec3 d = world - cameraPos;
+		const float depth = Dot(d, forward);
+		if (depth < kAxisNearClip) { return false; }
+		const float ndcX = Dot(d, right) / (depth * tanHalfFov * aspect);
+		const float ndcY = Dot(d, up) / (depth * tanHalfFov);
+		out = ImVec2(imageMin.x + (ndcX + 1.0f) * 0.5f * width, imageMin.y + (1.0f - ndcY) * 0.5f * height);
+		return true;
+	};
+
+	const Transform t = CurrentPreviewTransform();
+	ImVec2 origin;
+	if (!project(t.translate, origin)) { return; }
+	const float length = camera_.distance * kAxisLengthPerDistance;
+
+	dl->PushClipRect(imageMin, imageMax, true);
+	auto arrow = [&](const Vec3& localAxis, ImU32 color, const char* label) {
+		ImVec2 tip;
+		if (!project(t.translate + RotateEuler(localAxis, t.rotate) * length, tip)) { return; }
+		const float dx = tip.x - origin.x;
+		const float dy = tip.y - origin.y;
+		const float screenLength = std::sqrt(dx * dx + dy * dy);
+		ImVec2 lineEnd = tip;
+		if (screenLength > kAxisMinScreenLength) {
+			const ImVec2 dir(dx / screenLength, dy / screenLength);
+			const float head = (std::min)(kAxisHeadLength, screenLength);
+			const ImVec2 base(tip.x - dir.x * head, tip.y - dir.y * head);
+			const ImVec2 side(-dir.y * kAxisHeadHalfWidth, dir.x * kAxisHeadHalfWidth);
+			dl->AddTriangleFilled(tip, ImVec2(base.x + side.x, base.y + side.y), ImVec2(base.x - side.x, base.y - side.y), color);
+			lineEnd = base;
+		}
+		dl->AddLine(origin, lineEnd, color, kAxisThickness);
+		const ImVec2 labelSize = ImGui::CalcTextSize(label);
+		const ImVec2 labelPos(tip.x + kAxisLabelOffset, tip.y - labelSize.y * 0.5f);
+		dl->AddRectFilled(labelPos, ImVec2(labelPos.x + labelSize.x, labelPos.y + labelSize.y), kAxisLabelBackColor);
+		dl->AddText(labelPos, color, label);
+	};
+	arrow({ 0.0f, 1.0f, 0.0f }, kAxisUpColor, "上 +Y");
+	arrow({ 0.0f, 0.0f, 1.0f }, kAxisForwardColor, "正面 +Z");
+	dl->AddCircleFilled(origin, kAxisOriginRadius, kAxisOriginColor);
+	dl->PopClipRect();
 }
 
 Transform ParticleEditor::CurrentPreviewTransform() const

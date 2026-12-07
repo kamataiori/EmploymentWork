@@ -125,13 +125,17 @@ private:
 	void SelectSlot(int slotIndex);
 	void RestartPreview();
 	Transform CurrentPreviewTransform() const;  // 「エミッタを動かす」を反映した発生位置
+	// ビューポートにエミッタの正面（+Z）と上（+Y）の矢印を描く（ゲームでどちらへ出るかの目安）
+	void DrawEmitterAxes(ImDrawList* dl, const ImVec2& imageMin, const ImVec2& imageMax) const;
 	void ApplyEmitterVisibility();
 	bool IsEmitterShown(const std::string& emitterName) const;
 
 	// ----- アセット操作（ParticleEditorAssets.cpp） -----
 	void CreateEmitter();                   // 白紙（シンプル）のエミッタを単体で作る
 	void CreateSystem();                    // 空の System を作る
-	std::string CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName);
+	// 戻り値は本体の Emitter 名。slotEmitters には System にも並べる補助 Emitter の名前を入れる
+	std::string CreateEmitterFromTemplate(size_t templateIndex, const std::string& baseName,
+		std::vector<std::string>* slotEmitters = nullptr);
 	void CreateEffectFromTemplate(const std::string& systemName, size_t templateIndex);
 	void AddEmitterToOpenedSystem(const std::string& emitterName);
 	void DuplicateEmitter(const std::string& name);
@@ -214,6 +218,7 @@ private:
 	bool previewHasGpu_ = false; // プレビューに GPU で計算するエミッタがあるか
 	// エミッタを円を描いて動かす（移動距離ごとの発生・ついていく設定の確認用。保存しない）
 	bool previewMove_ = false;
+	bool showEmitterAxes_ = true;      // ビューポートにエミッタの向きの矢印を出す（保存しない）
 	float previewMoveRadius_ = 2.0f;   // m
 	float previewMoveSpeed_ = 0.5f;    // 周/秒
 	float previewMoveAngle_ = 0.0f;    // ラジアン

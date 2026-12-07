@@ -4,6 +4,7 @@
 
 #include "Camera/Camera.h"
 #include "Logger.h"
+#include "Matrix4x4.h"
 
 #include <algorithm>
 
@@ -53,6 +54,41 @@ void GameParticles::SetTransform(EffectHandle handle, const ::Transform& transfo
 	if (SystemInstance* instance = world_.Find(handle)) {
 		instance->SetTransform(ToJp(transform));
 	}
+}
+
+void GameParticles::SetTransform(EffectHandle handle, const Vector3& position, const Vector3& forward, const Vector3& up)
+{
+	SetTransform(handle, MakeEffectTransform(position, forward, up));
+}
+
+void GameParticles::SetTransform(EffectHandle handle, const Matrix4x4& world)
+{
+	SetTransform(handle, MakeEffectTransform(world));
+}
+
+::Transform MakeEffectTransform(const Vector3& position, const Vector3& forward, const Vector3& up)
+{
+	::Transform t{};
+	t.scale = { 1.0f, 1.0f, 1.0f };
+	t.translate = position;
+	if (Length(ToJp(forward)) > 0.0f) {
+		t.rotate = ToEngine(EulerFromForward(ToJp(forward), ToJp(up)));
+	}
+	return t;
+}
+
+::Transform MakeEffectTransform(const Matrix4x4& world)
+{
+	// 各行が回転後の X・Y・Z 軸（長さが拡大率）
+	const Vec3 axisX{ world.m[0][0], world.m[0][1], world.m[0][2] };
+	const Vec3 axisY{ world.m[1][0], world.m[1][1], world.m[1][2] };
+	const Vec3 axisZ{ world.m[2][0], world.m[2][1], world.m[2][2] };
+	::Transform t{};
+	t.scale = { Length(axisX), Length(axisY), Length(axisZ) };
+	t.translate = { world.m[3][0], world.m[3][1], world.m[3][2] };
+	// 正面（Z）を優先して直交化し、拡大縮小・わずかなゆがみを取り除く
+	t.rotate = ToEngine(EulerFromForward(axisZ, axisY));
+	return t;
 }
 
 void GameParticles::SetEmitting(EffectHandle handle, bool emitting)

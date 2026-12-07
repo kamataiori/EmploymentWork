@@ -19,6 +19,21 @@ enum class MeshShape : int {
 	Plane = 0,
 	Ring = 1,
 	Cylinder = 2,
+	Arc = 3,      // 弧（三日月形の板。斬撃）。太さと角度は EmitterSettingsModule::arc
+};
+
+// 弧（斬撃）の形。XY 面に置かれ、外側の半径は 1。+Y を中心に左右へ angle 度ひらく。
+// テクスチャの U は左端 0 → 右端 1（右端が振りの先頭）、V は外側 0 → 内側 1
+struct ArcShapeSettings {
+	static constexpr float kDefaultAngle = 150.0f;
+	static constexpr float kMinAngle = 10.0f;
+	static constexpr float kMaxAngle = 360.0f;
+	static constexpr float kDefaultThickness = 0.35f;
+	static constexpr float kMinThickness = 0.02f;
+	static constexpr float kMaxThickness = 1.0f;
+
+	float angle = kDefaultAngle;         // ひらく角度（度）
+	float thickness = kDefaultThickness; // 一番太いところの幅（外側の半径に対する割合）
 };
 
 // ブレンドモード
@@ -139,6 +154,22 @@ struct PrewarmFeature {
 	float time = kDefaultTime;
 };
 
+// 帯でつなぐ（トレイル）：粒を生まれた順につないで帯として描く（剣の軌跡・弾の尾）
+//  幅は粒の大きさの X、色・透明度は粒の色。テクスチャの U は新しい側 1 → 古い側 0、V は帯の向きの + 側 0 → - 側 1
+//  CPU で計算するときだけ使える
+enum class RibbonFacing : int {
+	Camera = 0,   // いつもカメラの方を向く（弾の尾・光の筋）
+	EmitterX = 1, // 生まれたときのエミッタの X 軸の向きに広げる（剣の刃の向き）
+	EmitterY = 2,
+	EmitterZ = 3,
+	Count,
+};
+
+struct RibbonFeature {
+	bool enabled = false;
+	RibbonFacing facing = RibbonFacing::Camera;
+};
+
 // 色ランダム：「色」と otherColor の間でランダムに決める
 struct ColorRandomFeature {
 	bool enabled = false;
@@ -227,6 +258,7 @@ struct EmitterSettingsModule {
 	BlendMode   blendMode = BlendMode::Normal;
 	SimTarget   simTarget = SimTarget::CPU;
 	uint32_t    gpuMaxParticles = kDefaultGpuMaxParticles; // GPU のとき同時に存在できる粒の上限（超えた分は出ない）
+	ArcShapeSettings arc;                                  // vertexType が Arc のときの形
 };
 
 // --- Emitter Spawn ---
@@ -236,6 +268,9 @@ struct EmitterSpawnModule {
 	bool     repeat = false;        // 繰り返し発生するか
 	bool     useRandomPosition = false;
 	bool     useLocalSpace = false; // true: 粒子座標をエミッタ基準の相対座標で持つ
+	// エミッタの向きに合わせる：出る位置のずれ・速度・粒の向きをエミッタの回転で回す（敵の向きにビームを撃つ など）。
+	// useLocalSpace と一緒なら、出た後の粒もエミッタの回転についていく
+	bool     followEmitterRotation = false;
 
 	// 追加機能
 	SpawnShapeFeature shape;
@@ -286,6 +321,8 @@ struct RenderModule {
 	Vec4 color{ 1.0f, 1.0f, 1.0f, 1.0f };
 	bool useBillboard = true;
 	bool flipY = false;
+	// カメラを向かないとき、粒の「向き」の回転のあとにエミッタの回転も掛ける（斬撃をキャラの向きに合わせる）
+	bool alignToEmitter = false;
 
 	// 色の強さ / α の倍率カーブ
 	Curve1D colorCurve;
@@ -296,6 +333,7 @@ struct RenderModule {
 
 	// 追加機能
 	ColorRandomFeature colorRandom;
+	RibbonFeature ribbon;
 };
 
 // ===============================================
@@ -316,5 +354,25 @@ struct EmitterAsset {
 	SubEmitterFeature     subEmitters;
 	NotifyFeature         notify;
 };
+
+// ----- エミッタの回転の扱い（CPU の計算・GPU の計算・描画で同じ判断をするための共通の決まり） -----
+
+// ローカル空間で回転にもついていくか。そのとき粒はエミッタの回転を含まない座標で持ち、描くときに回す
+inline bool RotatesInLocalSpace(const EmitterSpawnModule& spawn)
+{
+	return spawn.useLocalSpace && spawn.followEmitterRotation;
+}
+
+// 発生・計算に使うエミッタの回転（ローカル空間で回転についていくときは、描くときに回すので 0）
+inline Vec3 SimulationRotation(const EmitterSpawnModule& spawn, const Vec3& emitterRotate)
+{
+	return RotatesInLocalSpace(spawn) ? Vec3{} : emitterRotate;
+}
+
+// 粒の向きにエミッタの回転を掛けるか（カメラを向く粒には掛けない）
+inline bool AlignsToEmitter(const EmitterAsset& asset)
+{
+	return !asset.render.useBillboard && (asset.render.alignToEmitter || asset.emitterSpawn.followEmitterRotation);
+}
 
 } // namespace jparticle

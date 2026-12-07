@@ -43,6 +43,8 @@ const std::array<FeatureInfo, kFeatureCount> kFeatureTable = { {
 		"再生した瞬間から、しばらく出し続けた後の状態で始める（その場にある煙・オーラ・焚き火）" },
 	{ ModuleSection::Lifetime, "notify", "ゲームに知らせる",
 		"粒が生まれた / 消えた / 床に当たったことをゲームに伝える（着地音・効果音・振動）" },
+	{ ModuleSection::Look, "ribbon", "帯でつなぐ（トレイル）",
+		"粒を生まれた順につないで1本の帯にする（剣の軌跡・弾の尾。「移動距離ごとに発生」と合わせる）" },
 } };
 
 size_t Index(Feature feature) { return static_cast<size_t>(feature); }
@@ -67,7 +69,7 @@ std::vector<Feature> FeaturesIn(ModuleSection section)
 
 bool IsFeatureCpuOnly(Feature feature)
 {
-	return feature == Feature::SubEmitters || feature == Feature::Notify;
+	return feature == Feature::SubEmitters || feature == Feature::Notify || feature == Feature::Ribbon;
 }
 
 bool IsFeatureEnabled(const EmitterAsset& emitter, Feature feature)
@@ -86,6 +88,7 @@ bool IsFeatureEnabled(const EmitterAsset& emitter, Feature feature)
 	case Feature::SpawnRateCurve: return emitter.emitterSpawn.rateCurve.enabled;
 	case Feature::Prewarm: return emitter.emitterSpawn.prewarm.enabled;
 	case Feature::Notify: return emitter.notify.enabled;
+	case Feature::Ribbon: return emitter.render.ribbon.enabled;
 	case Feature::Count:     break;
 	}
 	return false;
@@ -173,6 +176,10 @@ void AddFeature(EmitterAsset& emitter, Feature feature)
 		f.onDeath = !u.floor.enabled;
 		break;
 	}
+	case Feature::Ribbon:
+		emitter.render.ribbon = {};
+		emitter.render.ribbon.enabled = true;
+		break;
 	case Feature::Count:
 		break;
 	}
@@ -194,6 +201,7 @@ void RemoveFeature(EmitterAsset& emitter, Feature feature)
 	case Feature::SpawnRateCurve: emitter.emitterSpawn.rateCurve = {}; break;
 	case Feature::Prewarm: emitter.emitterSpawn.prewarm = {}; break;
 	case Feature::Notify: emitter.notify = {}; break;
+	case Feature::Ribbon: emitter.render.ribbon = {}; break;
 	case Feature::Count:     break;
 	}
 }

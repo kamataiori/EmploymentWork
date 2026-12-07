@@ -75,12 +75,14 @@
   <ItemGroup>
     <ClCompile Include="Render\ParticleRendererDX12.cpp" />
     <ClCompile Include="Render\ParticleRendererDX12Gpu.cpp" />
+    <ClCompile Include="Render\ParticleRendererDX12Ribbon.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Render\Shaders\JParticle.PS.hlsl" />
     <None Include="Render\Shaders\JParticle.VS.hlsl" />
     <None Include="Render\Shaders\JParticleGPU.VS.hlsl" />
     <None Include="Render\Shaders\JParticleSim.CS.hlsl" />
+    <None Include="Render\Shaders\JParticleRibbon.VS.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="JuegoParticleCore.vcxproj">

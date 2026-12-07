@@ -7,6 +7,7 @@
 // Core はここで定義した型だけを使う。
 // エンジンとの変換はホスト側（アダプタ）で行う。
 // ===============================================
+#include <algorithm>
 #include <cmath>
 
 namespace jparticle {
@@ -65,6 +66,44 @@ inline Vec3 RotateEuler(const Vec3& v, const Vec3& rotate)
 		r = { r.x * c - r.y * s, r.x * s + r.y * c, r.z };
 	}
 	return r;
+}
+
+// RotateEuler の逆回転（Z → Y → X の順に逆向きへ回す）
+inline Vec3 InverseRotateEuler(const Vec3& v, const Vec3& rotate)
+{
+	return RotateEuler(RotateEuler(RotateEuler(v, { 0.0f, 0.0f, -rotate.z }), { 0.0f, -rotate.y, 0.0f }), { -rotate.x, 0.0f, 0.0f });
+}
+
+// ----- 向きから回転角を求める（ゲームから「正面の向き」や行列で渡すため） -----
+// cos(Y 回転) がこれより小さいと真上・真下向き（X と Z の回転が区別できない）とみなす
+inline constexpr float kEulerGimbalEpsilon = 1.0e-4f;
+// 正面と上が平行とみなす外積の長さ
+inline constexpr float kParallelEpsilon = 1.0e-5f;
+
+// 回転後の X・Y・Z 軸（正規直交）から、RotateEuler の角度（X → Y → Z の順、ラジアン）を求める。
+// 行ベクトルの回転行列では axisX / axisY / axisZ がそれぞれ 0 / 1 / 2 行目にあたる
+inline Vec3 EulerFromAxes(const Vec3& axisX, const Vec3& axisY, const Vec3& axisZ)
+{
+	const float sinY = (std::min)((std::max)(-axisX.z, -1.0f), 1.0f);
+	const float y = std::asin(sinY);
+	if (std::cos(y) > kEulerGimbalEpsilon) {
+		return { std::atan2(axisY.z, axisZ.z), y, std::atan2(axisX.y, axisX.x) };
+	}
+	// 真上・真下向き：Z の回転を 0 として X の回転にまとめる
+	return { std::atan2(axisY.x * sinY, axisY.y), y, 0.0f };
+}
+
+// エミッタの正面（+Z）を forward に、上（+Y）をなるべく up に向ける回転角を求める
+inline Vec3 EulerFromForward(const Vec3& forward, const Vec3& up = { 0.0f, 1.0f, 0.0f })
+{
+	const Vec3 f = Normalize(forward, { 0.0f, 0.0f, 1.0f });
+	Vec3 right = Cross(up, f);
+	if (Length(right) < kParallelEpsilon) {
+		// 正面が上と平行（真上・真下を向く）：上の代わりに、X だけ回したときの上を使う
+		right = Cross({ 0.0f, 0.0f, f.y > 0.0f ? -1.0f : 1.0f }, f);
+	}
+	right = Normalize(right, { 1.0f, 0.0f, 0.0f });
+	return EulerFromAxes(right, Cross(f, right), f);
 }
 
 // 単位ベクトル axis のまわりに angle（ラジアン）回す（ロドリゲスの回転公式）

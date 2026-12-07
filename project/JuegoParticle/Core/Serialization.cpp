@@ -295,6 +295,9 @@ void WriteRenderFeatures(json& r, const RenderModule& m)
 	if (m.colorRandom.enabled) {
 		r["colorRandom"] = { { "otherColor", ToJson(m.colorRandom.otherColor) } };
 	}
+	if (m.ribbon.enabled) {
+		r["ribbon"] = { { "facing", static_cast<int>(m.ribbon.facing) } };
+	}
 }
 
 void ReadRenderFeatures(const json& r, RenderModule& m)
@@ -302,6 +305,12 @@ void ReadRenderFeatures(const json& r, RenderModule& m)
 	if (const json* c = FindObject(r, "colorRandom")) {
 		m.colorRandom.enabled = true;
 		m.colorRandom.otherColor = ReadVec4(*c, "otherColor", m.colorRandom.otherColor);
+	}
+	if (const json* rb = FindObject(r, "ribbon")) {
+		m.ribbon.enabled = true;
+		const int facing = rb->value("facing", static_cast<int>(RibbonFacing::Camera));
+		m.ribbon.facing = (facing >= 0 && facing < static_cast<int>(RibbonFacing::Count))
+			? static_cast<RibbonFacing>(facing) : RibbonFacing::Camera;
 	}
 }
 
@@ -352,6 +361,7 @@ MeshShape ToMeshShape(int value)
 	case MeshShape::Plane:
 	case MeshShape::Ring:
 	case MeshShape::Cylinder:
+	case MeshShape::Arc:
 		return static_cast<MeshShape>(value);
 	}
 	return MeshShape::Plane;
@@ -391,6 +401,13 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		j["emitterSettings"]["simTarget"] = "GPU";
 		j["emitterSettings"]["gpuMaxParticles"] = a.emitterSettings.gpuMaxParticles;
 	}
+	// 弧の形は弧のときだけ書く
+	if (a.emitterSettings.vertexType == MeshShape::Arc) {
+		j["emitterSettings"]["arc"] = {
+			{ "angle", a.emitterSettings.arc.angle },
+			{ "thickness", a.emitterSettings.arc.thickness },
+		};
+	}
 
 	j["emitterSpawn"] = {
 		{ "count", a.emitterSpawn.count },
@@ -399,6 +416,9 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "useRandomPosition", a.emitterSpawn.useRandomPosition },
 		{ "useLocalSpace", a.emitterSpawn.useLocalSpace },
 	};
+	if (a.emitterSpawn.followEmitterRotation) {
+		j["emitterSpawn"]["followEmitterRotation"] = true;
+	}
 	WriteSpawnFeatures(j["emitterSpawn"], a.emitterSpawn);
 
 	const ParticleSpawnModule& ps = a.particleSpawn;
@@ -441,6 +461,9 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "colorGradient", ToJson(r.colorGradient) },
 		{ "gradientTimeCurve", ToJson(r.gradientTimeCurve) },
 	};
+	if (r.alignToEmitter) {
+		j["render"]["alignToEmitter"] = true;
+	}
 	WriteRenderFeatures(j["render"], r);
 	WriteSubEmitters(j, a.subEmitters);
 	if (a.notify.enabled) {
@@ -480,6 +503,12 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.emitterSettings.gpuMaxParticles = std::clamp(
 			esSrc.value("gpuMaxParticles", EmitterSettingsModule::kDefaultGpuMaxParticles),
 			EmitterSettingsModule::kMinGpuMaxParticles, EmitterSettingsModule::kMaxGpuMaxParticles);
+		if (const json* arc = FindObject(esSrc, "arc")) {
+			a.emitterSettings.arc.angle = std::clamp(arc->value("angle", ArcShapeSettings::kDefaultAngle),
+				ArcShapeSettings::kMinAngle, ArcShapeSettings::kMaxAngle);
+			a.emitterSettings.arc.thickness = std::clamp(arc->value("thickness", ArcShapeSettings::kDefaultThickness),
+				ArcShapeSettings::kMinThickness, ArcShapeSettings::kMaxThickness);
+		}
 
 		const EmitterSpawnModule spawnDefault{};
 		const json* sp = FindObject(j, "emitterSpawn");
@@ -489,6 +518,7 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.emitterSpawn.repeat = spSrc.value("repeat", spawnDefault.repeat);
 		a.emitterSpawn.useRandomPosition = spSrc.value("useRandomPosition", spawnDefault.useRandomPosition);
 		a.emitterSpawn.useLocalSpace = spSrc.value("useLocalSpace", spawnDefault.useLocalSpace);
+		a.emitterSpawn.followEmitterRotation = spSrc.value("followEmitterRotation", spawnDefault.followEmitterRotation);
 		ReadSpawnFeatures(spSrc, a.emitterSpawn);
 
 		const ParticleSpawnModule psDefault{};
@@ -523,6 +553,7 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.render.color = ReadVec4(rSrc, "color", rDefault.color);
 		a.render.useBillboard = rSrc.value("useBillboard", rDefault.useBillboard);
 		a.render.flipY = rSrc.value("flipY", rDefault.flipY);
+		a.render.alignToEmitter = rSrc.value("alignToEmitter", rDefault.alignToEmitter);
 		a.render.colorCurve = ReadCurve(rSrc, "colorCurve");
 		a.render.colorGradient = ReadGradient(rSrc, "colorGradient");
 		a.render.gradientTimeCurve = ReadCurve(rSrc, "gradientTimeCurve");

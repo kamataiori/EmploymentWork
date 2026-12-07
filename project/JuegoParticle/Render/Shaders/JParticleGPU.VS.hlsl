@@ -29,11 +29,14 @@ struct Particle
 #define D_BILLBOARD (1u << 0)
 #define D_FLIP_Y    (1u << 1)
 #define D_FADE      (1u << 2)
+#define D_ALIGN     (1u << 3) // エミッタの向きに合わせる（粒の回転のあとにエミッタの回転）
+#define D_ROTATE_LOCAL (1u << 4) // ローカル空間の粒の位置をエミッタの回転で回す
 
 struct DrawConstants
 {
     row_major float4x4 viewProjection;
     row_major float4x4 billboard; // カメラの回転（平行移動なし）
+    row_major float4x4 emitterRotation;
     float4 emitterOffset;         // ローカル空間のときのエミッタ位置
     uint4 flags;
 };
@@ -97,10 +100,19 @@ VertexShaderOutput main(VertexShaderInput input, uint instanceId : SV_InstanceID
     else
     {
         float3x3 r = mul(RotateZ(p.rotation.z), mul(RotateY(p.rotation.y), RotateX(p.rotation.x)));
+        if ((flags & D_ALIGN) != 0)
+        {
+            r = mul(r, (float3x3) gDraw.emitterRotation);
+        }
         local = mul(local, r);
         normal = mul(normal, r);
     }
-    float3 worldPosition = local + p.position + gDraw.emitterOffset.xyz;
+    float3 position = p.position;
+    if ((flags & D_ROTATE_LOCAL) != 0)
+    {
+        position = mul(position, (float3x3) gDraw.emitterRotation);
+    }
+    float3 worldPosition = local + position + gDraw.emitterOffset.xyz;
 
     VertexShaderOutput output;
     output.position = mul(float4(worldPosition, 1.0f), gDraw.viewProjection);

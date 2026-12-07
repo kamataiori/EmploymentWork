@@ -11,10 +11,12 @@ namespace jparticle::editor {
 // 「作った瞬間に見た目が出ている」状態から調整を始められるようにする。
 // ここにあるのは見た目の出発点となるデータだけ（JSON の形式は通常のエミッタと同じ）
 // ===============================================
-// サブエミッタとして一緒に作る補助の Emitter（花火の尾や火花など）
+// 一緒に作る補助の Emitter（花火の尾や火花など）
 struct EmitterTemplateHelper {
 	std::string suffix;      // 名前の後ろに付ける（NE_<名前>_<suffix>）
 	EmitterAsset asset;
+	// false: サブエミッタの出す先として作るだけ / true: System にも並べて一緒に再生する（回復のリングなど）
+	bool addAsSlot = false;
 };
 
 struct EmitterTemplate {
