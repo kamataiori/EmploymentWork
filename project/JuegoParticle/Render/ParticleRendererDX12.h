@@ -119,6 +119,7 @@ private:
 	// 帯1本分の描画
 	struct RibbonDraw {
 		D3D12_VERTEX_BUFFER_VIEW view{};
+		uint32_t startVertex = 0; // 1つの頂点バッファに複数の帯（区切り）を並べるので、その先頭
 		uint32_t vertexCount = 0;
 		BlendMode blendMode = BlendMode::Normal;
 		D3D12_GPU_DESCRIPTOR_HANDLE texture{};

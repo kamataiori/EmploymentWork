@@ -161,6 +161,7 @@ private:
 	// サブエミッタ用
 	std::vector<ParticleEvent> events_;
 	uint32_t nextParticleId_ = 1;
+	uint32_t ribbonStrip_ = 0; // 帯の区切り番号（Play のたびに進める）
 	Vec3 inheritedVelocity_{};
 	bool recordSpawn_ = false;
 	bool recordDeath_ = false;

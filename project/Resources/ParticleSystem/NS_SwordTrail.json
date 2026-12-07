@@ -1,0 +1,17 @@
+{
+    "duration": 0.0,
+    "emitters": [
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_SwordTrail",
+            "startTime": 0.0
+        }
+    ],
+    "loop": false,
+    "name": "NS_SwordTrail",
+    "presets": [
+        "NE_SwordTrail"
+    ],
+    "version": 1
+}

@@ -121,6 +121,15 @@ public:
 	// 攻撃アニメ終了時に呼ぶ：優先度/ロックを解除し、移動アニメへ戻れるようにする
 	void EndAttackState() { animaLockTimer_ = 0.0f; currentAnimaPriority_ = 0; }
 
+	/// <summary>
+	/// 通常攻撃の斬撃エフェクト（NS_Slash）をプレイヤーの正面に出す（武器側が振りに合わせて呼ぶ）。
+	/// エフェクトはエディタで +Z を正面に作ってあるので、プレイヤーの向きをそのまま正面として渡す。
+	/// </summary>
+	/// <param name="height">足元からの高さ[m]</param>
+	/// <param name="rollRadians">正面を軸に回す角度（0=水平に右へ振る / π=返し斬り / 斜めは間の値）</param>
+	/// <param name="size">大きさの倍率</param>
+	void PlaySlashEffect(float height, float rollRadians, float size);
+
 	PlayerIWeapon* GetWeapon() { return weapon_.get(); }
 
 	// 当たり判定が有効なとき（通常攻撃のヒット区間／スキル中）のみコライダーを返す。
@@ -244,5 +253,22 @@ private:
 
 	// SwordAura.json のプリセット名（ファイル名と一致）
 	const std::string kSwordAuraPresetName_ = "SwordAura";
+
+	// 通常攻撃の斬撃エフェクト（Resources/ParticleSystem/NS_Slash.json）
+	const std::string kSlashEffectName_ = "NS_Slash";
+
+	// =============================
+	// 剣のトレイル（Resources/ParticleSystem/NS_SwordTrail.json）
+	// =============================
+	// 毎フレーム刃の根元〜先端を渡し、その間に帯を張る。振っている間だけ発生をオンにする
+	// （止めて再開すると別の帯になるので、1振りごとに分かれる）
+	jparticle::EffectHandle trailHandle_;
+	bool trailPlaying_ = false;
+	const std::string kSwordTrailEffectName_ = "NS_SwordTrail";
+	// 刃の向きが決まらないとみなす長さ
+	static constexpr float kMinBladeLength_ = 0.001f;
+
+	// トレイルを剣に合わせ、発生を切り替える（毎フレーム、剣の更新後に呼ぶ）
+	void UpdateSwordTrail(bool shouldPlay);
 
 };

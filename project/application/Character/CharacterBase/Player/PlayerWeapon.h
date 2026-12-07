@@ -52,6 +52,9 @@ public:
 
 	void SetEnemyTargetProvider(IEnemyTargetProvider* provider) override;
 
+	// 剣のトレイルを出す区間か（通常攻撃は当たり判定の少し前〜少し後、スキルは剣の当たり判定が出ている間）
+	bool IsSwordTrailActive() const;
+
 	// 攻撃モーション中か（アニメ上書き禁止の判定に使う）
 	bool IsAttacking() const { return attacking_; }
 	bool HasComboReserve() const { return comboReserve_; }
@@ -117,6 +120,35 @@ private:
 		{ PlayerAnimKey::Attack03,   0.9f,    0.40f,  0.70f,   0.80f,    0.75f }, // 少しゆっくり大振り
 	};
 
+	//--------------------------------------------------
+	// 段ごとの斬撃エフェクト（NS_Slash）。当たり判定が出る瞬間（hitStart）に1回出す。
+	// 振りの向きに見えるよう、段ごとに斬る角度・高さ・大きさを変える。
+	//--------------------------------------------------
+	struct SlashEffectInfo {
+		float rollDeg;  // 正面を軸に回す角度[度]（0=右へ水平 / 180=返し斬り（左へ） / 間の値=斜め）
+		float height;   // 足元からの高さ[m]
+		float size;     // 大きさの倍率
+	};
+	SlashEffectInfo slashEffects_[kAttackStageCount_] = {
+		//  rollDeg, height, size
+		{     0.0f,   1.0f,  1.0f }, // 1段目：右へ水平に
+		{   180.0f,   1.1f,  1.0f }, // 2段目：返し斬り
+		{   -35.0f,   1.0f,  1.3f }, // 3段目：大きく斜めに
+	};
+	// 三日月形の斬撃（NS_Slash）。剣のトレイルに置き換えたので既定はオフ（ImGui で戻せる）
+	bool slashEffectEnabled_ = false;
+
+	//--------------------------------------------------
+	// 剣のトレイル（NS_SwordTrail）を出す区間
+	//--------------------------------------------------
+	bool  swordTrailEnabled_ = true;
+	bool  swordTrailInSkills_ = true; // スキル中も剣の当たり判定が出ている間は出す
+	float swordTrailLead_ = 0.10f;    // hitStart のどれだけ前から出すか（進行度）
+	float swordTrailTail_ = 0.05f;    // hitEnd のどれだけ後まで出すか（進行度）
+
+	// 進行度が hitStart をまたいだ瞬間に斬撃を出す（毎フレーム、攻撃中に呼ぶ）
+	void UpdateSlashEffect(float progress);
+
 	// 指定した段の攻撃を開始する
 	void StartAttack(int index);
 
@@ -147,6 +179,12 @@ private:
 
 	// ---- コンボ ----
 	bool comboReserve_ = false;    // 次の攻撃を予約しているか
+
+	// ---- 斬撃エフェクト ----
+	// 前フレームの進行度（hitStart をまたいだかの判定用）。段の開始時は「まだ新しいアニメを見ていない」印にする。
+	// 段を進めた直後は前の段の進行度が残るので、それで誤って出さないため
+	static constexpr float kSlashProgressUnseen_ = 1.0f;
+	float slashPrevProgress_ = kSlashProgressUnseen_;
 
 	// ---- 借り物（所有しない） ----
 	Sword* sword_ = nullptr;       // スキルが駆動する剣

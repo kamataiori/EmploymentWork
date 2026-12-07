@@ -1,0 +1,189 @@
+{
+    "emitterSettings": {
+        "blendMode": 2,
+        "textureFilePath": "Resources/ParticleTexture/circle.png",
+        "vertexType": 0
+    },
+    "emitterSpawn": {
+        "count": 14,
+        "frequency": 0.0010000000474974513,
+        "repeat": false,
+        "shape": {
+            "coneAngle": 60.0,
+            "outwardSpeed": 6.0,
+            "outwardSpeedRandom": {
+                "max": 8.0,
+                "min": 4.0,
+                "useRandom": true
+            },
+            "radius": 0.30000001192092896,
+            "rotate": [
+                90.0,
+                0.0,
+                0.0
+            ],
+            "shape": 4
+        },
+        "useLocalSpace": false,
+        "useRandomPosition": false
+    },
+    "name": "NE_Slash_Sparks",
+    "particleSpawn": {
+        "initialOffset": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "initialOffsetRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "initialRotate": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "initialRotateRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "initialScale": [
+            0.05999999865889549,
+            0.05999999865889549,
+            0.05999999865889549
+        ],
+        "initialScaleRandom": {
+            "max": [
+                0.07999999821186066,
+                0.07999999821186066,
+                0.07999999821186066
+            ],
+            "min": [
+                0.03999999910593033,
+                0.03999999910593033,
+                0.03999999910593033
+            ],
+            "useRandom": true
+        }
+    },
+    "particleUpdate": {
+        "drag": {
+            "strength": 3.0
+        },
+        "lifeTime": 0.3499999940395355,
+        "lifeTimeRandom": {
+            "max": 0.44999998807907104,
+            "min": 0.25,
+            "useRandom": true
+        },
+        "rotationRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "rotationSpeed": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "scaleCurve": {
+            "enabled": false,
+            "keys": []
+        },
+        "scaleRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        },
+        "scaleSpeed": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "useGravity": false,
+        "velocity": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "velocityRandom": {
+            "max": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "min": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "useRandom": false
+        }
+    },
+    "render": {
+        "color": [
+            0.699999988079071,
+            0.8999999761581421,
+            1.0,
+            1.0
+        ],
+        "colorCurve": {
+            "enabled": true,
+            "keys": [
+                [
+                    0.0,
+                    1.0
+                ],
+                [
+                    1.0,
+                    0.0
+                ]
+            ]
+        },
+        "colorGradient": {
+            "enabled": false,
+            "keys": []
+        },
+        "flipY": false,
+        "gradientTimeCurve": {
+            "enabled": false,
+            "keys": []
+        },
+        "useBillboard": true
+    },
+    "version": 1
+}

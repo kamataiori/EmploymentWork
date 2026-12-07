@@ -1,0 +1,31 @@
+{
+    "duration": 0.0,
+    "emitters": [
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Slash",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Slash_Core",
+            "startTime": 0.0
+        },
+        {
+            "autoPlay": true,
+            "duration": -1.0,
+            "preset": "NE_Slash_Sparks",
+            "startTime": 0.0
+        }
+    ],
+    "loop": false,
+    "name": "NS_Slash",
+    "presets": [
+        "NE_Slash",
+        "NE_Slash_Core",
+        "NE_Slash_Sparks"
+    ],
+    "version": 1
+}

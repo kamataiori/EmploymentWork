@@ -61,6 +61,7 @@ void PlayerWeapon::StartAttack(int index)
 	activeAttackIndex_ = index;
 	attacking_ = true;
 	comboReserve_ = false;
+	slashPrevProgress_ = kSlashProgressUnseen_;
 
 	// 振り始めに敵の方を向く（段ごとに選び直す）
 	ApplySoftLock();
@@ -124,6 +125,9 @@ void PlayerWeapon::Update()
 		const float progress = owner_->GetAnimationProgress();
 		const AttackInfo& cur = normalAttacks_[activeAttackIndex_];
 
+		// 振りに合わせて斬撃を出す（段を進める前に今の段の分を判定する）
+		UpdateSlashEffect(progress);
+
 		// コンボ予約があり、受付進行度を超えたら次段へ
 		if (comboReserve_ && activeAttackIndex_ < kAttackStageCount_ - 1 && progress >= cur.comboAt) {
 			StartAttack(activeAttackIndex_ + 1);
@@ -143,6 +147,35 @@ void PlayerWeapon::Update()
 	if (sword_) sword_->SetHitEnabled(IsHitActive());
 }
 
+
+bool PlayerWeapon::IsSwordTrailActive() const
+{
+	if (!swordTrailEnabled_ || !owner_) return false;
+	if (IsAnySkillActive()) {
+		return swordTrailInSkills_ && sword_ && sword_->IsHitEnabled();
+	}
+	if (!attacking_) return false;
+
+	// 振り始め（hitStart の少し前）から振り抜き（hitEnd の少し後）まで
+	const float progress = owner_->GetAnimationProgress();
+	const AttackInfo& a = normalAttacks_[activeAttackIndex_];
+	return progress >= a.hitStart - swordTrailLead_ && progress <= a.hitEnd + swordTrailTail_;
+}
+
+void PlayerWeapon::UpdateSlashEffect(float progress)
+{
+	const float prev = slashPrevProgress_;
+	slashPrevProgress_ = progress;
+	if (!slashEffectEnabled_ || !owner_) return;
+
+	// 新しいアニメの進行度が hitStart をまたいだ瞬間だけ出す（1段につき1回）
+	const float hitStart = normalAttacks_[activeAttackIndex_].hitStart;
+	if (prev < hitStart && progress >= hitStart) {
+		constexpr float kDegToRad = 3.14159265f / 180.0f;
+		const SlashEffectInfo& s = slashEffects_[activeAttackIndex_];
+		owner_->PlaySlashEffect(s.height, s.rollDeg * kDegToRad, s.size);
+	}
+}
 
 void PlayerWeapon::UpdateSkills()
 {
@@ -187,9 +220,25 @@ void PlayerWeapon::DebugImGui()
 			ImGui::SliderFloat("hitEnd", &a.hitEnd, kProgressMin, kProgressMax);
 			ImGui::SliderFloat("comboAt", &a.comboAt, kProgressMin, kProgressMax);
 			ImGui::SliderFloat("cancelAt", &a.cancelAt, kProgressMin, kProgressMax);
+			// 斬撃エフェクト（hitStart の瞬間に出る）
+			constexpr float kSlashRollMax = 180.0f;  // 斬る角度の範囲[度]
+			constexpr float kSlashHeightMax = 3.0f;  // 高さの上限[m]
+			constexpr float kSlashSizeMax = 3.0f;    // 大きさ倍率の上限
+			SlashEffectInfo& s = slashEffects_[i];
+			ImGui::SliderFloat("slash roll [deg]", &s.rollDeg, -kSlashRollMax, kSlashRollMax);
+			ImGui::SliderFloat("slash height [m]", &s.height, 0.0f, kSlashHeightMax);
+			ImGui::SliderFloat("slash size", &s.size, 0.0f, kSlashSizeMax);
 		}
 		ImGui::PopID();
 	}
+
+	ImGui::Checkbox("slash effect (crescent)", &slashEffectEnabled_);
+	// 剣のトレイル（進行度で出す区間を前後に広げる）
+	constexpr float kTrailMarginMax = 0.5f;
+	ImGui::Checkbox("sword trail", &swordTrailEnabled_);
+	ImGui::Checkbox("sword trail in skills", &swordTrailInSkills_);
+	ImGui::SliderFloat("trail lead", &swordTrailLead_, 0.0f, kTrailMarginMax);
+	ImGui::SliderFloat("trail tail", &swordTrailTail_, 0.0f, kTrailMarginMax);
 
 	ImGui::Separator();
 

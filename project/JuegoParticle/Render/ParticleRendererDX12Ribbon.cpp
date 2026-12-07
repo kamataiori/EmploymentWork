@@ -4,6 +4,7 @@
 #include "../Core/EmitterInstance.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace jparticle::dx12 {
@@ -22,6 +23,32 @@ constexpr uint32_t kRibbonVerticesPerPoint = 2;
 constexpr float kRibbonHalf = 0.5f; // 幅の半分ずつ両側へ
 // 向きが決まらない最初の点で使う広げる向き
 const Vec3 kRibbonDefaultSide{ 0.0f, 1.0f, 0.0f };
+
+// 点と点の間を曲線で細かく分ける（速い振りでも多角形に見えないように）。
+// 両端のうち大きく動いた方の移動距離をこの長さごとに分ける
+constexpr float kRibbonSubdivisionLength = 0.08f;
+constexpr uint32_t kRibbonMaxSubdivisions = 16; // 1区間あたりの分割数の上限
+constexpr float kCatmullRomHalf = 0.5f;
+
+// 帯の1点（両端の位置・色・U）
+struct RibbonPoint {
+	Vec3 edge[kRibbonVerticesPerPoint];
+	Vec4 color;
+	float u = 0.0f;
+};
+
+// 一様 Catmull-Rom 曲線：p1 → p2 の間の t（0〜1）の位置（p0・p3 は前後の点）
+Vec3 CatmullRom(const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3, float t)
+{
+	const float t2 = t * t;
+	const float t3 = t2 * t;
+	const Vec3 a = p1 * 2.0f;
+	const Vec3 b = p2 - p0;
+	const Vec3 c = p0 * 2.0f - p1 * 5.0f + p2 * 4.0f - p3;
+	const Vec3 d = p1 * 3.0f - p0 - p2 * 3.0f + p3;
+	return (a + b * t + c * t2 + d * t3) * kCatmullRomHalf;
+}
+
 
 struct RibbonConstants {
 	Mat4 viewProjection;
@@ -113,12 +140,9 @@ void ParticleRendererDX12::PrepareRibbon(const EmitterInstance& emitter, const C
 		return localSpace ? RotateEuler(p.position, localRotate) + emitterPos : p.position;
 	};
 
+	// まず各点の両端を求める
 	const size_t count = points.size();
-	const size_t bytes = sizeof(RibbonVertex) * kRibbonVerticesPerPoint * count;
-	const UploadAllocation vb = AllocateUpload(bytes);
-	if (!vb.cpu) { return; }
-	RibbonVertex* out = static_cast<RibbonVertex*>(vb.cpu);
-
+	std::vector<RibbonPoint> ribbon(count);
 	Vec3 side = kRibbonDefaultSide;
 	for (size_t i = 0; i < count; ++i) {
 		const Particle& p = *points[i];
@@ -133,26 +157,95 @@ void ParticleRendererDX12::PrepareRibbon(const EmitterInstance& emitter, const C
 		}
 		const Vec3 offset = side * (p.scale.x * kRibbonHalf);
 
-		Vec4 color = p.color;
+		RibbonPoint& rp = ribbon[i];
+		rp.color = p.color;
 		const float age = std::clamp(p.NormalizedAge(), 0.0f, 1.0f);
 		if (desc_.applyLifetimeFade) {
-			color.w = (std::max)(0.0f, color.w * (1.0f - age));
+			rp.color.w = (std::max)(0.0f, rp.color.w * (1.0f - age));
 		}
-		const float u = 1.0f - age; // 新しい側 1 → 古い側 0
-		const Vec3 corners[kRibbonVerticesPerPoint] = { position + offset, position - offset };
+		rp.u = 1.0f - age; // 新しい側 1 → 古い側 0
+		rp.edge[0] = position + offset; // + 側（V=0）
+		rp.edge[1] = position - offset; // - 側（V=1）
+	}
+
+	// 区切り（発生を止めて再開した所）ごとに分け、区間を曲線で細かく分ける
+	struct Strip {
+		size_t first;
+		size_t last; // 含む
+	};
+	std::vector<Strip> strips;
+	for (size_t i = 0; i < count;) {
+		size_t j = i;
+		while (j + 1 < count && points[j + 1]->ribbonStrip == points[i]->ribbonStrip) { ++j; }
+		if (j > i) { strips.push_back({ i, j }); }
+		i = j + 1;
+	}
+	if (strips.empty()) { return; }
+
+	auto subdivisions = [&](size_t i) {
+		const float move = (std::max)(Length(ribbon[i + 1].edge[0] - ribbon[i].edge[0]), Length(ribbon[i + 1].edge[1] - ribbon[i].edge[1]));
+		const float pieces = std::ceil(move / kRibbonSubdivisionLength);
+		return std::clamp(static_cast<uint32_t>(pieces), 1u, kRibbonMaxSubdivisions);
+	};
+	size_t totalPoints = 0;
+	for (const Strip& strip : strips) {
+		totalPoints += 1;
+		for (size_t i = strip.first; i < strip.last; ++i) { totalPoints += subdivisions(i); }
+	}
+	const size_t bytes = sizeof(RibbonVertex) * kRibbonVerticesPerPoint * totalPoints;
+	const UploadAllocation vb = AllocateUpload(bytes);
+	if (!vb.cpu) { return; }
+	RibbonVertex* out = static_cast<RibbonVertex*>(vb.cpu);
+	size_t written = 0;
+	auto emit = [&](const Vec3 (&edge)[kRibbonVerticesPerPoint], const Vec4& color, float u) {
 		for (uint32_t k = 0; k < kRibbonVerticesPerPoint; ++k) {
-			RibbonVertex& v = out[i * kRibbonVerticesPerPoint + k];
-			v.position[0] = corners[k].x;
-			v.position[1] = corners[k].y;
-			v.position[2] = corners[k].z;
+			RibbonVertex& v = out[written * kRibbonVerticesPerPoint + k];
+			v.position[0] = edge[k].x;
+			v.position[1] = edge[k].y;
+			v.position[2] = edge[k].z;
 			v.position[3] = 1.0f;
 			v.texcoord[0] = u;
-			v.texcoord[1] = static_cast<float>(k); // + 側 0 / - 側 1
+			v.texcoord[1] = static_cast<float>(k);
 			v.color[0] = color.x;
 			v.color[1] = color.y;
 			v.color[2] = color.z;
 			v.color[3] = color.w;
 		}
+		++written;
+	};
+
+	const D3D12_GPU_DESCRIPTOR_HANDLE texture = GetTexture(ResolveTexturePath(asset->emitterSettings));
+	if (texture.ptr == 0) { return; }
+	RibbonDraw draw;
+	draw.view.BufferLocation = vb.gpu;
+	draw.view.SizeInBytes = static_cast<UINT>(bytes);
+	draw.view.StrideInBytes = sizeof(RibbonVertex);
+	draw.blendMode = asset->emitterSettings.blendMode;
+	draw.texture = texture;
+
+	for (const Strip& strip : strips) {
+		const size_t begin = written;
+		for (size_t i = strip.first; i < strip.last; ++i) {
+			// 前後の点（帯の端では端の点をそのまま使う）
+			const RibbonPoint& p0 = ribbon[i > strip.first ? i - 1 : i];
+			const RibbonPoint& p1 = ribbon[i];
+			const RibbonPoint& p2 = ribbon[i + 1];
+			const RibbonPoint& p3 = ribbon[i + 1 < strip.last ? i + 2 : i + 1];
+			const uint32_t pieces = subdivisions(i);
+			for (uint32_t n = 0; n < pieces; ++n) {
+				const float t = static_cast<float>(n) / static_cast<float>(pieces);
+				Vec3 edge[kRibbonVerticesPerPoint];
+				for (uint32_t k = 0; k < kRibbonVerticesPerPoint; ++k) {
+					edge[k] = CatmullRom(p0.edge[k], p1.edge[k], p2.edge[k], p3.edge[k], t);
+				}
+				emit(edge, Lerp(p1.color, p2.color, t), p1.u + (p2.u - p1.u) * t);
+			}
+		}
+		const RibbonPoint& tail = ribbon[strip.last];
+		emit(tail.edge, tail.color, tail.u);
+		draw.startVertex = static_cast<uint32_t>(begin * kRibbonVerticesPerPoint);
+		draw.vertexCount = static_cast<uint32_t>((written - begin) * kRibbonVerticesPerPoint);
+		ribbonDraws_.push_back(draw);
 	}
 
 	if (ribbonConstants_ == 0) {
@@ -163,15 +256,6 @@ void ParticleRendererDX12::PrepareRibbon(const EmitterInstance& emitter, const C
 		ribbonConstants_ = cb.gpu;
 	}
 
-	RibbonDraw draw;
-	draw.view.BufferLocation = vb.gpu;
-	draw.view.SizeInBytes = static_cast<UINT>(bytes);
-	draw.view.StrideInBytes = sizeof(RibbonVertex);
-	draw.vertexCount = static_cast<uint32_t>(count * kRibbonVerticesPerPoint);
-	draw.blendMode = asset->emitterSettings.blendMode;
-	draw.texture = GetTexture(ResolveTexturePath(asset->emitterSettings));
-	if (draw.texture.ptr == 0) { return; }
-	ribbonDraws_.push_back(draw);
 }
 
 void ParticleRendererDX12::DrawRibbons(ID3D12GraphicsCommandList* cmd)
@@ -185,7 +269,7 @@ void ParticleRendererDX12::DrawRibbons(ID3D12GraphicsCommandList* cmd)
 		cmd->SetPipelineState(SelectPipeline(ribbonPipelines_, d.blendMode));
 		cmd->IASetVertexBuffers(0, 1, &d.view);
 		cmd->SetGraphicsRootDescriptorTable(kRibbonRootTexture, d.texture);
-		cmd->DrawInstanced(d.vertexCount, 1, 0, 0);
+		cmd->DrawInstanced(d.vertexCount, 1, d.startVertex, 0);
 	}
 }
 

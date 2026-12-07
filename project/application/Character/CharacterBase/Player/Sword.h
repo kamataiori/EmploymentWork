@@ -38,6 +38,12 @@ public:
 		return { w.m[3][0], w.m[3][1], w.m[3][2] };
 	}
 
+	/// <summary>
+	/// 刃の根元（つばのすぐ上）と先端のワールド座標。剣のトレイルをこの2点の間に張るのに使う。
+	/// </summary>
+	Vector3 GetBladeRootWorld() const;
+	Vector3 GetBladeTipWorld() const;
+
 	// プレイヤーのTransformを参照して向き(yaw)を取る
 	void SetPlayerTransform(const Transform* t) { playerTransform_ = t; }
 
@@ -80,6 +86,11 @@ private:
 	// 通常攻撃時の当たり判定の半サイズ（既定値）。スキル等で一時的に変更され得る。
 	const Vector3 kDefaultHitHalfSize_ = { 0.7f, 0.8f, 2.2f };
 	Vector3 hitHalfSize_ = kDefaultHitHalfSize_;
+
+	// 刃の中心線（剣のローカル座標）。sword.obj の頂点から求めた値で、読み込み時の X 反転を反映済み。
+	// モデルを差し替えたら合わせて直す
+	const Vector3 kBladeRootLocal_ = { 0.63f, 1.30f, -0.50f }; // つばのすぐ上
+	const Vector3 kBladeTipLocal_ = { 1.16f, 1.71f, -3.33f };  // 切っ先
 
 	Vector3 defaultOffsetT_ = { -0.44f, -0.73f, -0.48f };
 	Vector3 defaultOffsetR_ = { -0.56f, 4.95f, 0.0f };

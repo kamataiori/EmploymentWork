@@ -64,6 +64,7 @@ void EmitterInstance::RecordGpuSpawn(uint32_t count, const Vec3& from, const Vec
 void EmitterInstance::Play()
 {
 	playing_ = true;
+	++ribbonStrip_; // 止めていた間の前後を帯でつながない
 	emitTimer_ = 0.0f;
 	playTime_ = 0.0f;
 	burstsDoneUntil_ = -1.0f;
@@ -210,8 +211,9 @@ void EmitterInstance::UpdateSpawn(float dt)
 	}
 	emitTimer_ += dt;
 
-	// frequency 0 以下 → 毎フレーム発生
+	// frequency 0 以下 → 毎フレーム発生（時間が進まないフレーム＝ヒットストップ・一時停止では同じ所に重ねて出さない）
 	if (spawn.frequency <= 0.0f) {
+		if (dt <= 0.0f) { return; }
 		SpawnBurst();
 		return;
 	}
@@ -462,6 +464,7 @@ Particle EmitterInstance::MakeParticle(const Vec3& worldOrigin)
 	}
 	p.initialScale = p.scale;
 	p.initialColor = p.color;
+	p.ribbonStrip = ribbonStrip_;
 	const RibbonFeature& ribbon = asset_->render.ribbon;
 	if (ribbon.enabled && ribbon.facing != RibbonFacing::Camera) {
 		const Vec3 localAxis = ribbon.facing == RibbonFacing::EmitterX ? Vec3{ 1.0f, 0.0f, 0.0f }

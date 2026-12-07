@@ -16,6 +16,7 @@ Player::~Player()
 	// オーラを手放す（残っている粒子は消えるまで描かれ、その後自動で片付く）
 	if (particles_) {
 		particles_->Release(auraHandle_);
+		particles_->Release(trailHandle_);
 	}
 }
 
@@ -116,8 +117,10 @@ void Player::Initialize()
 	// 再初期化（リトライ等）のときは止めた状態に戻す。
 	if (particles_) {
 		particles_->SetEmitting(auraHandle_, false);
+		particles_->SetEmitting(trailHandle_, false);
 	}
 	auraPlaying_ = false;
+	trailPlaying_ = false;
 }
 
 void Player::EnsureAura(const Transform& auraTransform)
@@ -139,6 +142,58 @@ void Player::SetAuraPlaying(bool playing)
 	// 発生タイマーが戻るので、切り替わった瞬間だけ反映する
 	particles_->SetEmitting(auraHandle_, playing);
 	auraPlaying_ = playing;
+}
+
+void Player::UpdateSwordTrail(bool shouldPlay)
+{
+	if (!particles_ || !sword_) {
+		return;
+	}
+	// 根元と先端の中点に置き、エミッタの正面（+Z）を根元→先端へ向ける。
+	// エフェクトは「エミッタの Z 軸の向きに、幅 1m × 大きさ倍率」の帯なので、倍率に刃の長さを渡すと根元〜先端ちょうどになる
+	const Vector3 root = sword_->GetBladeRootWorld();
+	const Vector3 tip = sword_->GetBladeTipWorld();
+	const Vector3 blade = tip - root;
+	const float bladeLength = Length(blade);
+	if (bladeLength <= kMinBladeLength_) {
+		return;
+	}
+	const Vector3 center = (root + tip) * 0.5f;
+	const Transform trailTf = jparticle::juego::MakeEffectTransform(center, blade);
+
+	if (!particles_->IsAlive(trailHandle_)) {
+		jparticle::EffectParams params;
+		params.size = bladeLength;
+		trailHandle_ = particles_->PlaySystem(kSwordTrailEffectName_, trailTf, jparticle::Lifetime::Manual, params);
+		particles_->SetEmitting(trailHandle_, false);
+		trailPlaying_ = false;
+	}
+	particles_->SetTransform(trailHandle_, trailTf);
+	// 切り替わった瞬間だけ反映する（再開すると新しい帯になる）
+	if (shouldPlay != trailPlaying_) {
+		particles_->SetEmitting(trailHandle_, shouldPlay);
+		trailPlaying_ = shouldPlay;
+	}
+}
+
+void Player::PlaySlashEffect(float height, float rollRadians, float size)
+{
+	if (!particles_) {
+		return;
+	}
+	// 正面（向いている方向）と、正面を軸に rollRadians だけ倒した上方向を作る
+	const float yaw = transform.rotate.y;
+	const Vector3 forward = { std::sin(yaw), 0.0f, std::cos(yaw) };
+	const Vector3 right = { std::cos(yaw), 0.0f, -std::sin(yaw) };
+	const Vector3 worldUp = { 0.0f, 1.0f, 0.0f };
+	const Vector3 up = worldUp * std::cos(rollRadians) + right * std::sin(rollRadians);
+	const Vector3 position = transform.translate + worldUp * height;
+
+	jparticle::EffectParams params;
+	params.size = size;
+	// 単発なので再生したら放っておく（終わったら自動で片付く）
+	particles_->PlaySystem(kSlashEffectName_, jparticle::juego::MakeEffectTransform(position, forward, up),
+		jparticle::Lifetime::AutoRelease, params);
 }
 
 void Player::SetPlayerInput(const IPlayerInput* input)
@@ -198,8 +253,9 @@ void Player::Update()
 			sword_->Update();
 		}
 
-		// 死亡中はオーラを止める（残っている粒子はフェードしながら消える）
+		// 死亡中はオーラ・トレイルを止める（残っている粒子はフェードしながら消える）
 		SetAuraPlaying(false);
+		UpdateSwordTrail(false);
 
 		return;
 	}
@@ -306,6 +362,13 @@ void Player::Update()
 		particles_->SetTransform(auraHandle_, auraTf);
 		SetAuraPlaying(auraShouldPlay);
 	}
+
+	// ===== 剣を振っている間だけ、刃の根元〜先端にトレイルを張る =====
+	bool trailShouldPlay = false;
+	if (auto w = dynamic_cast<PlayerWeapon*>(weapon_.get())) {
+		trailShouldPlay = w->IsSwordTrailActive();
+	}
+	UpdateSwordTrail(trailShouldPlay);
 	// パーティクルの更新はシーンが GameParticles::Update でまとめて行う
 }
 

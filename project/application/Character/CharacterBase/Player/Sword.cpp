@@ -1,5 +1,6 @@
 #include "Sword.h"
 #include <CollisionTypeIdDef.h>
+#include "MathFunctions.h"
 #include <cmath>
 
 // Yaw(=Y回転)から OBB の3軸を作る
@@ -109,6 +110,16 @@ void Sword::Update()
 	obb.size = hitEnabled_ ? hitHalfSize_ : Vector3{ 0.0f, 0.0f, 0.0f };
 
 	isHit_ = false;
+}
+
+Vector3 Sword::GetBladeRootWorld() const
+{
+	return TransformCoord(kBladeRootLocal_, object3d_->GetWorldMatrix());
+}
+
+Vector3 Sword::GetBladeTipWorld() const
+{
+	return TransformCoord(kBladeTipLocal_, object3d_->GetWorldMatrix());
 }
 
 void Sword::Reattach()
