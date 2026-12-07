@@ -58,6 +58,9 @@ public:
 	const EditorCamera& GetCamera() const { return camera_; }
 	AssetLibrary& GetLibrary() { return library_; }
 
+	// GPU で計算している粒の数（ホストのレンダラから毎フレーム渡す。表示用）
+	void SetGpuParticleCount(uint32_t count) { gpuParticleCount_ = count; }
+
 	// 未保存の変更があるか（終了確認用）
 	bool HasUnsavedChanges() const;
 
@@ -92,6 +95,7 @@ private:
 	void DrawEmitterInspector(EmitterAsset& emitter);
 	void DrawSlotTiming(EmitterSlot& slot);
 	void DrawHints(const EmitterAsset& emitter);
+	bool DrawSimTarget(EmitterAsset& emitter);
 	bool DrawSectionSpawn(EmitterAsset& emitter);
 	bool DrawSectionInitial(EmitterAsset& emitter);
 	bool DrawSectionMotion(EmitterAsset& emitter);
@@ -206,6 +210,8 @@ private:
 	float previewSpeed_ = 1.0f;
 	bool pendingRestart_ = false;      // System 設定の変更後、編集が終わったら再生し直す
 	size_t previewParticleCount_ = 0;
+	uint32_t gpuParticleCount_ = 0;
+	bool previewHasGpu_ = false; // プレビューに GPU で計算するエミッタがあるか
 	// エミッタを円を描いて動かす（移動距離ごとの発生・ついていく設定の確認用。保存しない）
 	bool previewMove_ = false;
 	float previewMoveRadius_ = 2.0f;   // m

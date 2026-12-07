@@ -1,5 +1,6 @@
 // ParticleEditor のうち、左（エフェクトの木）・中央下（タイムライン）・右（設定のスタック）
 #include "ParticleEditor.h"
+#include "../Core/SimConstants.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,9 +24,14 @@ constexpr float kFrameInterval = 1.0f / 60.0f;   // 毎フレーム相当の間�
 constexpr float kRateModeMaxInterval = 1.0f / 30.0f; // これ以下の間隔なら「出し続ける」とみなす
 constexpr float kDefaultRate = 30.0f;            // 「出し続ける」に切り替えたときの毎秒の数
 constexpr float kDefaultInterval = 0.5f;         // 「間隔をあけて出す」に切り替えたときの間隔
-constexpr float kMaxRate = 3000.0f;
 constexpr float kDelayHintThreshold = 0.1f;      // これ以上遅れて出るなら注意を出す
+// 「1秒あたりの数」「一度に出す数」の上限。GPU は粒を GPU 側で作るので桁違いに出せる
+constexpr float kMaxRate = 3000.0f;
+constexpr float kMaxGpuRate = 200000.0f;
+constexpr float kRateDragSpeed = 0.5f;
+constexpr float kGpuRateDragSpeed = 20.0f;
 constexpr int   kMaxSpawnCount = 10000;
+constexpr int   kMaxGpuSpawnCount = static_cast<int>(EmitterSettingsModule::kMaxGpuMaxParticles);
 
 // ----- 数値入力の範囲 -----
 constexpr float kMaxTime = 60.0f;
@@ -48,6 +54,12 @@ constexpr float kMaxShapeTilt = 360.0f;
 constexpr float kMinSpawnSpacing = 0.01f;
 constexpr float kMaxSpawnSpacing = 10.0f;
 constexpr float kFeatureMenuGap = 16.0f;   // 追加メニューの名前と説明の間
+// 計算する場所（GPU）の最大数の入力欄
+constexpr float kGpuMaxParticlesWidth = 120.0f;
+constexpr float kGpuMaxParticlesDragSpeed = 64.0f;
+// 「毎フレーム出す」ときの粒の数の見積もりに使うフレームレート
+constexpr float kAssumedFramesPerSecond = 60.0f;
+constexpr size_t kMaxGpuCurveKeys = jparticle::sim::kMaxGpuCurveKeys;
 constexpr float kMaxOrbitSpeed = 20.0f;    // 周/秒
 constexpr float kMaxPullSpeed = 100.0f;    // m/秒
 constexpr float kMaxSubEmitDuration = 10.0f;
@@ -97,6 +109,21 @@ const char* const kBlendNames[] = { "なし（不透明）", "通常（半透明
 
 enum class SpawnMode { Burst, Rate, Interval };
 
+// 計算する場所（CPU / GPU）ごとの発生数の入力範囲
+struct SpawnLimits {
+	float maxRate;
+	float rateDragSpeed;
+	int maxCount;
+};
+
+SpawnLimits GetSpawnLimits(const EmitterAsset& emitter)
+{
+	if (emitter.emitterSettings.simTarget == SimTarget::GPU) {
+		return { kMaxGpuRate, kGpuRateDragSpeed, kMaxGpuSpawnCount };
+	}
+	return { kMaxRate, kRateDragSpeed, kMaxSpawnCount };
+}
+
 std::string Fmt(const char* format, ...)
 {
 	char buffer[256];
@@ -134,9 +161,9 @@ float GetSpawnRate(const EmitterSpawnModule& s)
 	return static_cast<float>(s.count) / interval;
 }
 
-void SetSpawnRate(EmitterSpawnModule& s, float rate)
+void SetSpawnRate(EmitterSpawnModule& s, float rate, float maxRate)
 {
-	rate = std::clamp(rate, 1.0f, kMaxRate);
+	rate = std::clamp(rate, 1.0f, maxRate);
 	const float framesPerSecond = 1.0f / kFrameInterval;
 	if (rate <= framesPerSecond) {
 		s.frequency = 1.0f / rate;
@@ -583,7 +610,9 @@ void ParticleEditor::DrawTimelinePanel(const ImVec2& pos, const ImVec2& size)
 				(row.slot >= 0 ? selectedSlot_ == row.slot : selectedName_ == row.name);
 			const auto dirty = dirtyCache_.find("E:" + row.name);
 			const bool isDirty = dirty != dirtyCache_.end() && dirty->second;
-			const std::string nameLabel = (isDirty ? "* " : "") + row.name;
+			const auto rowAsset = library_.FindEmitter(row.name);
+			const bool rowGpu = rowAsset && rowAsset->emitterSettings.simTarget == SimTarget::GPU;
+			const std::string nameLabel = (isDirty ? "* " : "") + row.name + (rowGpu ? "  [GPU]" : "");
 			if (ImGui::Selectable(nameLabel.c_str(), selected)) {
 				if (row.slot >= 0) { SelectSlot(row.slot); }
 				else {
@@ -817,6 +846,7 @@ void ParticleEditor::DrawEmitterInspector(EmitterAsset& emitter)
 
 	DrawHints(emitter);
 
+	DrawSimTarget(emitter);
 	DrawSectionSpawn(emitter);
 	DrawSectionInitial(emitter);
 	DrawSectionMotion(emitter);
@@ -947,6 +977,43 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 			hints.push_back("「ゲームに知らせる」の「床に当たったとき」は、「動き」に「地面で跳ねる」が無いと届きません");
 		}
 	}
+	// ----- GPU で計算するとき -----
+	const bool gpu = emitter.emitterSettings.simTarget == SimTarget::GPU;
+	if (gpu) {
+		if (emitter.subEmitters.enabled) {
+			hints.push_back("GPU で計算しているため、サブエミッタは出ません（「計算する場所」を CPU にすると使えます）");
+		}
+		if (emitter.notify.enabled) {
+			hints.push_back("GPU で計算しているため、「ゲームに知らせる」は届きません（CPU にすると使えます）");
+		}
+		// 同時に生きている粒の見積もり（毎フレーム出すときは 60fps とみなす）
+		const float perSecond = spawn.frequency > 0.0f ? static_cast<float>(spawn.count) / spawn.frequency
+			: static_cast<float>(spawn.count) * kAssumedFramesPerSecond;
+		const float alive = spawn.repeat ? perSecond * longestLife : static_cast<float>(spawn.count);
+		if (alive > static_cast<float>(emitter.emitterSettings.gpuMaxParticles)) {
+			hints.push_back(Fmt("同時に約 %d 個になりそうですが、GPU の上限は %u 個です（超えた分は出ません。「計算する場所」で上限を変えられます）",
+				static_cast<int>(alive), emitter.emitterSettings.gpuMaxParticles));
+		}
+		const auto tooManyKeys = [](size_t count) { return count > kMaxGpuCurveKeys; };
+		const RenderModule& r = emitter.render;
+		if ((u.scaleCurve.IsActive() && tooManyKeys(u.scaleCurve.keys.size())) ||
+			(u.speedCurve.IsActive() && tooManyKeys(u.speedCurve.keys.size())) ||
+			(u.curlNoise.enabled && u.curlNoise.strengthCurve.IsActive() && tooManyKeys(u.curlNoise.strengthCurve.keys.size())) ||
+			(r.colorCurve.IsActive() && tooManyKeys(r.colorCurve.keys.size())) ||
+			(r.gradientTimeCurve.IsActive() && tooManyKeys(r.gradientTimeCurve.keys.size())) ||
+			(r.colorGradient.IsActive() && tooManyKeys(r.colorGradient.keys.size()))) {
+			hints.push_back(Fmt("GPU ではカーブ・グラデーションの点を %d 個に取り直します（形が少し変わることがあります）", static_cast<int>(kMaxGpuCurveKeys)));
+		}
+		if (!EmittersUsingAsSub(emitter.name).empty()) {
+			hints.push_back("この Emitter はサブエミッタとして使われています。サブエミッタとして出るときは CPU で計算します");
+		}
+	}
+	else if (spawn.repeat && GetSpawnMode(spawn) == SpawnMode::Rate && GetSpawnRate(spawn) > kMaxRate) {
+		// GPU で大きくした数のまま CPU に戻したとき
+		hints.push_back(Fmt("CPU で毎秒 %.0f 個は重すぎます（CPU は毎秒 %.0f 個まで。多く出すなら「計算する場所」を GPU に）",
+			GetSpawnRate(spawn), kMaxRate));
+	}
+
 	if (hints.empty()) { return; }
 
 	ImGui::PushStyleColor(ImGuiCol_Text, kHintColor);
@@ -962,7 +1029,7 @@ void ParticleEditor::DrawHints(const EmitterAsset& emitter)
 namespace {
 
 // 発生のしかた（一度に / 出し続ける / 間隔をあけて）
-bool DrawSpawnTiming(EmitterSpawnModule& s)
+bool DrawSpawnTiming(EmitterSpawnModule& s, const SpawnLimits& limits)
 {
 	bool changed = false;
 	const SpawnMode mode = GetSpawnMode(s);
@@ -979,7 +1046,7 @@ bool DrawSpawnTiming(EmitterSpawnModule& s)
 			s.frequency = kImmediateDelay;
 			break;
 		case SpawnMode::Rate:
-			SetSpawnRate(s, kDefaultRate);
+			SetSpawnRate(s, kDefaultRate, limits.maxRate);
 			break;
 		case SpawnMode::Interval:
 			s.repeat = true;
@@ -992,8 +1059,8 @@ bool DrawSpawnTiming(EmitterSpawnModule& s)
 	switch (static_cast<SpawnMode>(m)) {
 	case SpawnMode::Burst: {
 		int count = static_cast<int>(s.count);
-		if (ImGui::DragInt("数", &count, 1.0f, 1, kMaxSpawnCount)) {
-			s.count = static_cast<uint32_t>(std::clamp(count, 1, kMaxSpawnCount));
+		if (ImGui::DragInt("数", &count, 1.0f, 1, limits.maxCount)) {
+			s.count = static_cast<uint32_t>(std::clamp(count, 1, limits.maxCount));
 			changed = true;
 		}
 		float delay = s.frequency <= kImmediateDelay * 2.0f ? 0.0f : s.frequency;
@@ -1005,8 +1072,8 @@ bool DrawSpawnTiming(EmitterSpawnModule& s)
 	}
 	case SpawnMode::Rate: {
 		float rate = GetSpawnRate(s);
-		if (ImGui::DragFloat("1秒あたりの数", &rate, 0.5f, 1.0f, kMaxRate, "%.0f")) {
-			SetSpawnRate(s, rate);
+		if (ImGui::DragFloat("1秒あたりの数", &rate, limits.rateDragSpeed, 1.0f, limits.maxRate, "%.0f")) {
+			SetSpawnRate(s, rate, limits.maxRate);
 			changed = true;
 		}
 		break;
@@ -1014,8 +1081,8 @@ bool DrawSpawnTiming(EmitterSpawnModule& s)
 	case SpawnMode::Interval: {
 		changed |= ImGui::DragFloat("間隔 (秒)", &s.frequency, 0.01f, kRateModeMaxInterval, kMaxTime, "%.2f");
 		int count = static_cast<int>(s.count);
-		if (ImGui::DragInt("1回の数", &count, 1.0f, 1, kMaxSpawnCount)) {
-			s.count = static_cast<uint32_t>(std::clamp(count, 1, kMaxSpawnCount));
+		if (ImGui::DragInt("1回の数", &count, 1.0f, 1, limits.maxCount)) {
+			s.count = static_cast<uint32_t>(std::clamp(count, 1, limits.maxCount));
 			changed = true;
 		}
 		break;
@@ -1026,6 +1093,47 @@ bool DrawSpawnTiming(EmitterSpawnModule& s)
 }
 
 } // namespace
+
+// 計算する場所（CPU / GPU）。Niagara の Sim Target と同じ
+bool ParticleEditor::DrawSimTarget(EmitterAsset& emitter)
+{
+	EmitterSettingsModule& es = emitter.emitterSettings;
+	bool changed = false;
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted("計算する場所");
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("CPU: すべての機能が使える。粒は数千個まで\n"
+			"GPU: 何万個もの粒を出せる。サブエミッタ・ゲームに知らせるは使えない");
+	}
+	ImGui::SameLine();
+	// 選ばれている方をもう一度押しても変更にしない（プレビューが流し直されないように）
+	if (ImGui::RadioButton("CPU", es.simTarget == SimTarget::CPU) && es.simTarget != SimTarget::CPU) {
+		es.simTarget = SimTarget::CPU;
+		changed = true;
+	}
+	ImGui::SameLine();
+	if (ImGui::RadioButton("GPU", es.simTarget == SimTarget::GPU) && es.simTarget != SimTarget::GPU) {
+		es.simTarget = SimTarget::GPU;
+		changed = true;
+	}
+	if (es.simTarget == SimTarget::GPU) {
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(kGpuMaxParticlesWidth);
+		int maxParticles = static_cast<int>(es.gpuMaxParticles);
+		if (ImGui::DragInt("同時に出せる最大数", &maxParticles, kGpuMaxParticlesDragSpeed,
+			static_cast<int>(EmitterSettingsModule::kMinGpuMaxParticles), static_cast<int>(EmitterSettingsModule::kMaxGpuMaxParticles))) {
+			es.gpuMaxParticles = static_cast<uint32_t>(std::clamp(maxParticles,
+				static_cast<int>(EmitterSettingsModule::kMinGpuMaxParticles), static_cast<int>(EmitterSettingsModule::kMaxGpuMaxParticles)));
+			changed = true;
+		}
+		if (ImGui::IsItemHovered()) {
+			ImGui::SetTooltip("GPU に用意しておく粒の数。超えた分は出ない。\n大きくするとメモリを使う（1万個で約 1.5MB）");
+		}
+	}
+	// 切り替えると今の粒は消えるので、プレビューを最初から流し直して違いが分かるようにする
+	if (changed) { pendingRestart_ = true; }
+	return changed;
+}
 
 bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 {
@@ -1045,7 +1153,7 @@ bool ParticleEditor::DrawSectionSpawn(EmitterAsset& emitter)
 		ImGui::TextDisabled("下の「決まった時刻に出す」の時刻に出します");
 	}
 	else {
-		changed |= DrawSpawnTiming(s);
+		changed |= DrawSpawnTiming(s, GetSpawnLimits(emitter));
 	}
 
 	ImGui::Spacing();
@@ -1175,6 +1283,7 @@ bool ParticleEditor::DrawFeatures(ModuleSection section, EmitterAsset& emitter)
 
 	bool changed = false;
 	bool anyAvailable = false;
+	const bool gpu = emitter.emitterSettings.simTarget == SimTarget::GPU;
 	for (const Feature feature : features) {
 		if (!IsFeatureEnabled(emitter, feature)) {
 			anyAvailable = true;
@@ -1187,6 +1296,10 @@ bool ParticleEditor::DrawFeatures(ModuleSection section, EmitterAsset& emitter)
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextColored(kFeatureTitleColor, "%s", info.label);
 		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", info.description); }
+		if (gpu && IsFeatureCpuOnly(feature)) {
+			ImGui::SameLine();
+			ImGui::TextColored(kHintColor, "（GPU では効きません）");
+		}
 		ImGui::SameLine();
 		if (ImGui::SmallButton("外す")) {
 			RemoveFeature(emitter, feature);
@@ -1215,13 +1328,15 @@ bool ParticleEditor::DrawFeatures(ModuleSection section, EmitterAsset& emitter)
 		for (const Feature feature : features) {
 			if (IsFeatureEnabled(emitter, feature)) { continue; }
 			const FeatureInfo& info = GetFeatureInfo(feature);
-			if (ImGui::Selectable(info.label, false, 0, ImVec2(labelWidth + kFeatureMenuGap, 0.0f))) {
+			const bool unavailable = gpu && IsFeatureCpuOnly(feature);
+			const ImGuiSelectableFlags flags = unavailable ? ImGuiSelectableFlags_Disabled : 0;
+			if (ImGui::Selectable(info.label, false, flags, ImVec2(labelWidth + kFeatureMenuGap, 0.0f))) {
 				AddFeature(emitter, feature);
 				OnFeatureAdded(feature);
 				changed = true;
 			}
 			ImGui::SameLine();
-			ImGui::TextDisabled("%s", info.description);
+			ImGui::TextDisabled("%s%s", unavailable ? "（CPU のみ）" : "", info.description);
 		}
 		ImGui::EndPopup();
 	}
@@ -1383,8 +1498,9 @@ bool ParticleEditor::DrawFeatureBody(Feature feature, EmitterAsset& emitter)
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(itemWidth);
 			int count = static_cast<int>(b.count);
-			if (ImGui::DragInt("個", &count, 1.0f, 0, kMaxSpawnCount)) {
-				b.count = static_cast<uint32_t>(std::clamp(count, 0, kMaxSpawnCount));
+			const int maxCount = GetSpawnLimits(emitter).maxCount;
+			if (ImGui::DragInt("個", &count, 1.0f, 0, maxCount)) {
+				b.count = static_cast<uint32_t>(std::clamp(count, 0, maxCount));
 				changed = true;
 			}
 			ImGui::SameLine();

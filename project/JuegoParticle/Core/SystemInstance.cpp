@@ -286,6 +286,8 @@ void SystemInstance::SpawnSubEmitters(const EmitterInstance& source, const Emitt
 			state.emitter->SetTransform(t);
 			state.emitter->SetInheritedVelocity(event.velocity * entry.inheritVelocity);
 			state.emitter->SetParams(params_);
+			// サブエミッタは数が多く短命なので、GPU 指定でも CPU で動かす
+			state.emitter->SetGpuAllowed(false);
 			state.emitter->SetVisible(root->IsVisible());
 			state.emitter->Play();
 			state.root = root;

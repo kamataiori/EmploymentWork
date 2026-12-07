@@ -4,6 +4,8 @@
 #include "Particle.h"
 #include "Random.h"
 
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -21,6 +23,27 @@ struct ParticleEvent {
 	uint32_t particleId = 0;
 	Vec3 position{};
 	Vec3 velocity{};
+};
+
+// ===============================================
+// GPU で粒を計算するときに、描画側（ParticleRendererDX12）へ渡す1回分の更新。
+// Core は「いつ・どこに・何個出すか」だけを決め、粒そのものは持たない
+// ===============================================
+struct GpuSpawn {
+	uint32_t count = 0;
+	Vec3 from{}; // 出す位置（ワールド座標）。count 個を from → to の上に等間隔に並べる
+	Vec3 to{};   // 1点から出すときは from と同じ
+};
+
+struct GpuStep {
+	uint64_t serial = 0;      // 増え続ける番号（描画側はどこまで処理したかをこれで覚える）
+	float dt = 0.0f;
+	float time = 0.0f;        // 生成からの経過時間（ノイズの模様を流す）
+	bool reset = false;       // この更新の前に粒を全部消す
+	Transform transform{};
+	EffectParams params;
+	Vec3 inheritedVelocity{};
+	std::vector<GpuSpawn> spawns;
 };
 
 // ===============================================
@@ -45,8 +68,20 @@ public:
 	void Reset(); // 全粒子を消してタイマーをリセット
 	bool IsPlaying() const { return playing_; }
 
-	// 発生中、または生きている粒子が残っているか
-	bool IsAlive() const { return playing_ || !particles_.empty(); }
+	// 発生中、または生きている粒子が残っているか（GPU のときは寿命から見積もる）
+	bool IsAlive() const { return playing_ || !particles_.empty() || (gpuActive_ && time_ < gpuAliveUntil_); }
+
+	// ----- GPU で計算するとき -----
+	// アセットが GPU 指定で、GPU を許可されているとき true（サブエミッタは CPU で動かす）
+	bool IsGpu() const;
+	void SetGpuAllowed(bool allowed) { gpuAllowed_ = allowed; }
+	// まだ描画側に渡していないかもしれない更新（古いものから。上限を超えたら古いものを捨てる）
+	const std::deque<GpuStep>& GetGpuSteps() const { return gpuSteps_; }
+	// 描画側が GPU の資源を結び付けるための、インスタンスごとに一意な番号
+	uint64_t GetInstanceId() const { return instanceId_; }
+	uint32_t GetGpuSeed() const { return gpuSeed_; }
+
+	static constexpr size_t kMaxGpuSteps = 256;
 
 	// 描画するか（シミュレーションは続ける）。エディタの表示切り替え・ソロ表示用
 	void SetVisible(bool visible) { visible_ = visible; }
@@ -96,6 +131,9 @@ private:
 	// 粒を加える（ID を振り、必要なら「生まれた」を記録する）
 	void AddParticle(Particle p);
 	void RecordEvent(ParticleEventType type, const Particle& p);
+	// GPU：count 個を from → to に並べて出す要求を記録する
+	void RecordGpuSpawn(uint32_t count, const Vec3& from, const Vec3& to);
+	float LongestLifetime() const;
 	// このフレームに記録するできごとの種類（アセットのサブエミッタ設定から決める）
 	void UpdateEventFlags();
 	// worldOrigin: 発生させるワールド座標（ふつうはエミッタの位置）
@@ -127,6 +165,17 @@ private:
 	bool recordSpawn_ = false;
 	bool recordDeath_ = false;
 	bool recordFloorHit_ = false;
+
+	// GPU 用
+	uint64_t instanceId_ = 0;
+	uint32_t gpuSeed_ = 0;
+	bool gpuAllowed_ = true;
+	bool gpuActive_ = false;      // 直前の Update が GPU だったか（途中で切り替わったら粒を消す）
+	bool gpuPendingReset_ = true; // 次の更新の前に GPU 側の粒を消す
+	float gpuAliveUntil_ = 0.0f;  // これまでに出した粒が全部消えるはずの時刻（time_ 基準）
+	uint64_t gpuSerial_ = 0;
+	std::deque<GpuStep> gpuSteps_;
+	GpuStep* currentGpuStep_ = nullptr;
 	bool  playing_ = true;
 	bool  visible_ = true;
 };

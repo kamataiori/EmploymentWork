@@ -40,6 +40,17 @@ constexpr size_t kMaxNotices = 6;
 const ImU32 kNoticeColor = IM_COL32(120, 230, 255, 255);
 // 問題チェックの件数表示
 const ImVec4 kIssueColor = ImVec4(1.0f, 0.55f, 0.3f, 1.0f);
+// ビューポート右上の FPS 表示（ImGui が直近のフレームから平均した値）
+constexpr float kFpsGoodThreshold = 55.0f;   // これ以上は緑
+constexpr float kFpsWarnThreshold = 30.0f;   // これ以上は黄、未満は赤
+constexpr float kMillisecondsPerSecond = 1000.0f;
+constexpr float kOverlayMargin = 8.0f;
+constexpr float kOverlayTopMargin = 6.0f;
+constexpr float kFpsPadding = 4.0f;          // FPS 文字の下敷きの余白
+const ImU32 kFpsGoodColor = IM_COL32(120, 255, 120, 255);
+const ImU32 kFpsWarnColor = IM_COL32(255, 220, 90, 255);
+const ImU32 kFpsBadColor = IM_COL32(255, 100, 100, 255);
+const ImU32 kFpsBackColor = IM_COL32(0, 0, 0, 150);
 
 const char* const kSystemPrefix = "S:";
 const char* const kEmitterPrefix = "E:";
@@ -106,8 +117,10 @@ void ParticleEditor::Update(float dt)
 	ApplyEmitterVisibility();
 
 	previewParticleCount_ = 0;
+	previewHasGpu_ = false;
 	world_->ForEachEmitter([this](const EmitterInstance& e, const SystemInstance&) {
 		previewParticleCount_ += e.GetParticles().size();
+		previewHasGpu_ |= e.IsGpu();
 	});
 
 	// ----- 表示用タイマー -----
@@ -289,10 +302,23 @@ void ParticleEditor::DrawViewportPanel(const ImVec2& pos, const ImVec2& size)
 
 	// ----- 情報オーバーレイ -----
 	char info[256];
-	std::snprintf(info, sizeof(info), "%s   粒子 %zu 個%s",
+	// GPU の粒は GPU から読み戻した数（数フレーム遅れ）
+	const std::string gpuInfo = previewHasGpu_ ? "  （GPU " + std::to_string(gpuParticleCount_) + " 個）" : std::string();
+	std::snprintf(info, sizeof(info), "%s   粒子 %zu 個%s%s",
 		openedName_.empty() ? "（左からエフェクトを選ぶか「新規エフェクト」で作成）" : openedName_.c_str(),
-		previewParticleCount_, previewPaused_ ? "   [一時停止中]" : "");
+		previewParticleCount_ + (previewHasGpu_ ? gpuParticleCount_ : 0u), gpuInfo.c_str(), previewPaused_ ? "   [一時停止中]" : "");
 	dl->AddText(ImVec2(imageMin.x + 8.0f, imageMin.y + 6.0f), IM_COL32(255, 255, 255, 220), info);
+
+	// FPS（常に右上に出す。重さを見比べるため 1 フレームの時間も添える）
+	const float fps = io.Framerate;
+	char fpsText[64];
+	std::snprintf(fpsText, sizeof(fpsText), "%.0f FPS  (%.2f ms)", fps, fps > 0.0f ? kMillisecondsPerSecond / fps : 0.0f);
+	const ImVec2 fpsSize = ImGui::CalcTextSize(fpsText);
+	const ImVec2 fpsPos(imageMax.x - fpsSize.x - kOverlayMargin, imageMin.y + kOverlayTopMargin);
+	const ImU32 fpsColor = fps >= kFpsGoodThreshold ? kFpsGoodColor : fps >= kFpsWarnThreshold ? kFpsWarnColor : kFpsBadColor;
+	dl->AddRectFilled(ImVec2(fpsPos.x - kFpsPadding, fpsPos.y - kFpsPadding),
+		ImVec2(fpsPos.x + fpsSize.x + kFpsPadding, fpsPos.y + fpsSize.y + kFpsPadding), kFpsBackColor);
+	dl->AddText(fpsPos, fpsColor, fpsText);
 	float noticeY = imageMin.y + 6.0f + ImGui::GetTextLineHeightWithSpacing();
 	for (const PreviewNotice& n : previewNotices_) {
 		dl->AddText(ImVec2(imageMin.x + 8.0f, noticeY), kNoticeColor, n.text.c_str());

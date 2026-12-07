@@ -88,6 +88,7 @@
     <ClInclude Include="Core\ParticleWorld.h" />
     <ClInclude Include="Core\Random.h" />
     <ClInclude Include="Core\Serialization.h" />
+    <ClInclude Include="Core\SimConstants.h" />
     <ClInclude Include="Core\SystemAsset.h" />
     <ClInclude Include="Core\SystemInstance.h" />
   </ItemGroup>

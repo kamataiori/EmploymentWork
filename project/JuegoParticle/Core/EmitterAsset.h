@@ -210,11 +210,23 @@ struct SubEmitterFeature {
 // 各モジュール（Niagara のモジュール相当）
 // ===============================================
 
+// 粒の計算をどこで行うか（UE5 Niagara の CPU / GPU シミュレーションと同じ考え方）
+//  CPU: すべての機能が使える。粒の数は数千程度まで
+//  GPU: 何万〜何十万の粒を出せる。粒ごとのできごとを CPU に返せないので、
+//       サブエミッタ（出す側）と「ゲームに知らせる」は使えない
+enum class SimTarget : int { CPU = 0, GPU = 1, Count };
+
 // --- Emitter Settings ---
 struct EmitterSettingsModule {
+	static constexpr uint32_t kDefaultGpuMaxParticles = 16384;
+	static constexpr uint32_t kMinGpuMaxParticles = 256;
+	static constexpr uint32_t kMaxGpuMaxParticles = 1u << 20; // 約100万
+
 	MeshShape   vertexType = MeshShape::Plane;
 	std::string textureFilePath;
 	BlendMode   blendMode = BlendMode::Normal;
+	SimTarget   simTarget = SimTarget::CPU;
+	uint32_t    gpuMaxParticles = kDefaultGpuMaxParticles; // GPU のとき同時に存在できる粒の上限（超えた分は出ない）
 };
 
 // --- Emitter Spawn ---

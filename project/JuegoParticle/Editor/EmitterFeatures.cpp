@@ -65,6 +65,11 @@ std::vector<Feature> FeaturesIn(ModuleSection section)
 	return result;
 }
 
+bool IsFeatureCpuOnly(Feature feature)
+{
+	return feature == Feature::SubEmitters || feature == Feature::Notify;
+}
+
 bool IsFeatureEnabled(const EmitterAsset& emitter, Feature feature)
 {
 	const ParticleUpdateModule& u = emitter.particleUpdate;

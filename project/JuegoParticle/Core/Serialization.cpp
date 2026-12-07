@@ -3,6 +3,7 @@
 // 一般的な配置（<include dir>/nlohmann/json.hpp）を前提にする
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <exception>
 
 namespace jparticle {
@@ -385,6 +386,11 @@ std::string SerializeEmitter(const EmitterAsset& a)
 		{ "textureFilePath", a.emitterSettings.textureFilePath },
 		{ "blendMode", static_cast<int>(a.emitterSettings.blendMode) },
 	};
+	// GPU のときだけ書く（CPU のファイルの中身は変えない）
+	if (a.emitterSettings.simTarget == SimTarget::GPU) {
+		j["emitterSettings"]["simTarget"] = "GPU";
+		j["emitterSettings"]["gpuMaxParticles"] = a.emitterSettings.gpuMaxParticles;
+	}
 
 	j["emitterSpawn"] = {
 		{ "count", a.emitterSpawn.count },
@@ -470,6 +476,10 @@ bool DeserializeEmitter(const std::string& text, EmitterAsset& out, std::string*
 		a.emitterSettings.vertexType = ToMeshShape(esSrc.value("vertexType", static_cast<int>(MeshShape::Plane)));
 		a.emitterSettings.textureFilePath = esSrc.value("textureFilePath", std::string());
 		a.emitterSettings.blendMode = ToBlendMode(esSrc.value("blendMode", static_cast<int>(BlendMode::Normal)));
+		a.emitterSettings.simTarget = esSrc.value("simTarget", std::string()) == "GPU" ? SimTarget::GPU : SimTarget::CPU;
+		a.emitterSettings.gpuMaxParticles = std::clamp(
+			esSrc.value("gpuMaxParticles", EmitterSettingsModule::kDefaultGpuMaxParticles),
+			EmitterSettingsModule::kMinGpuMaxParticles, EmitterSettingsModule::kMaxGpuMaxParticles);
 
 		const EmitterSpawnModule spawnDefault{};
 		const json* sp = FindObject(j, "emitterSpawn");

@@ -9,11 +9,15 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace jparticle {
 class ParticleWorld;
+class EmitterInstance;
+struct GpuStep;
 }
 
 namespace jparticle::dx12 {
@@ -26,12 +30,26 @@ struct RendererDesc {
 	DXGI_FORMAT depthStencilFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 	std::wstring vertexShaderPath = L"JuegoParticle/Render/Shaders/JParticle.VS.hlsl";
 	std::wstring pixelShaderPath = L"JuegoParticle/Render/Shaders/JParticle.PS.hlsl";
+	// GPU シミュレーション用（エミッタの「計算する場所」が GPU のとき）
+	std::wstring gpuVertexShaderPath = L"JuegoParticle/Render/Shaders/JParticleGPU.VS.hlsl";
+	std::wstring simulationShaderPath = L"JuegoParticle/Render/Shaders/JParticleSim.CS.hlsl";
+	bool enableGpuSimulation = true;
 	// テクスチャ未指定のエミッタに使うテクスチャ
 	std::string defaultTexturePath = "Resources/ParticleTexture/smoke.png";
 	// 1バッチ（テクスチャ×ブレンド×形状）あたりの最大粒子数
 	uint32_t maxInstancesPerBatch = 10000;
 	// 旧実装互換：寿命に応じて α に (1 - age) を掛ける
 	bool applyLifetimeFade = true;
+};
+
+// GPU の粒を読み戻したときの1粒分（テスト・デバッグ用）
+struct GpuParticleSnapshot {
+	Vec3 position{};
+	Vec3 velocity{};
+	Vec3 scale{};
+	Vec4 color{};
+	float life = 0.0f;
+	float maxLife = 0.0f;
 };
 
 // ===============================================
@@ -45,6 +63,11 @@ struct RendererDesc {
 //
 // ※インスタンスバッファは1組なので、1フレームに1つのカメラ用。
 //   複数ビューに描くならビューごとに Renderer を作る。
+//
+// GPU シミュレーション（エミッタの simTarget == GPU）：
+//   Prepare で EmitterInstance が記録した GpuStep を定数に詰め、
+//   Draw でコンピュートシェーダーの計算 → ExecuteIndirect の描画を積む。
+//   粒は GPU のバッファにだけあり、CPU へは数（数フレーム遅れ）しか返らない。
 // ===============================================
 class ParticleRendererDX12 {
 public:
@@ -62,6 +85,18 @@ public:
 
 	// 直近の Prepare で書き込んだ粒子数（デバッグ表示用）
 	uint32_t GetPreparedInstanceCount() const { return preparedInstanceCount_; }
+
+	// GPU で計算できる状態か（コンピュートシェーダーの準備に失敗したら false。GPU 指定のエミッタは描かれない）
+	bool IsGpuSimulationAvailable() const { return gpuValid_; }
+	// GPU で計算している粒の数（GPU から読み戻すので数フレーム遅れる。表示用）
+	uint32_t GetGpuParticleCount() const { return gpuParticleCount_; }
+	// 今 GPU の資源を持っているエミッタの数
+	size_t GetGpuEmitterCount() const { return gpuStates_.size(); }
+
+	// テスト・デバッグ用：次の Draw で、そのエミッタの粒を CPU へ読み戻すコマンドを積む。
+	// ホストがコマンドを実行し終えてから GetGpuReadback で受け取る
+	void RequestGpuReadback(uint64_t instanceId) { gpuReadbackRequest_ = instanceId; }
+	bool GetGpuReadback(std::vector<GpuParticleSnapshot>& out);
 
 private:
 	struct VertexData {
@@ -107,14 +142,92 @@ private:
 		uint32_t count = 0;
 	};
 
+	using PipelineArray = std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, static_cast<size_t>(BlendMode::Count)>;
+
 	bool CreateRootSignature();
 	bool CreatePipelines();
+	bool CreateRootSignatureFromDesc(const D3D12_ROOT_SIGNATURE_DESC& desc, Microsoft::WRL::ComPtr<ID3D12RootSignature>& out);
+	bool BuildPipelines(ID3D12RootSignature* rootSignature, const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps, PipelineArray& out);
+	ID3D12PipelineState* SelectPipeline(const PipelineArray& pipelines, BlendMode mode) const;
 	void CreateMeshes();
 	void CreateMaterial();
 	Batch* GetOrCreateBatch(const EmitterSettingsModule& settings);
 	D3D12_GPU_DESCRIPTOR_HANDLE GetTexture(const std::string& path);
 	Microsoft::WRL::ComPtr<ID3D12Resource> CreateUploadBuffer(size_t sizeInBytes);
 	const MeshBuffer* FindMesh(MeshShape shape) const;
+
+	// ----- GPU シミュレーション（ParticleRendererDX12Gpu.cpp） -----
+	// 同時に GPU が使っているかもしれないフレーム数（この数だけ前のフレームの資源は再利用してよい）
+	static constexpr uint32_t kFramesInFlight = 3;
+
+	// GPU が書き換えるバッファ。状態はコマンドリストを実行し終えると COMMON に戻る（バッファの決まり）
+	struct GpuBuffer {
+		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+		D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+	};
+
+	// エミッタ1つ分の GPU 資源
+	struct GpuEmitterState {
+		uint32_t capacity = 0;
+		GpuBuffer particles; // 粒
+		GpuBuffer freeList;  // 空いている粒の番号
+		GpuBuffer counters;  // 空きの数・描く数
+		GpuBuffer drawList;  // 生きている粒の番号
+		GpuBuffer args;      // ExecuteIndirect の引数
+		uint64_t lastSerial = 0;   // 処理済みの GpuStep
+		uint64_t lastUsedFrame = 0;
+		bool needsInit = true;
+		bool hasArgs = false;      // 描画の引数を一度でも書いたか
+		uint32_t aliveCount = 0;   // 読み戻した生きている粒の数
+	};
+
+	// 定数の置き場（フレームごと。使い終わるまで kFramesInFlight フレーム待ってから使い回す）
+	struct UploadChunk {
+		Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+		uint8_t* mapped = nullptr;
+		size_t size = 0;
+		size_t used = 0;
+	};
+	struct UploadAllocation {
+		void* cpu = nullptr;
+		D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;
+	};
+	struct GpuFrame {
+		std::vector<UploadChunk> chunks;
+		// 生きている粒の数の読み戻し先（エミッタ1つにつき8バイト）
+		Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+		size_t readbackSlots = 0;
+		std::vector<uint64_t> readbackIds;
+	};
+
+	struct GpuDispatch {
+		uint32_t mode = 0;
+		uint32_t threads = 0;
+		D3D12_GPU_VIRTUAL_ADDRESS constants = 0;
+	};
+	// 今フレームにするエミッタ1つ分の仕事
+	struct GpuWork {
+		uint64_t instanceId = 0;
+		GpuEmitterState* state = nullptr;
+		std::vector<GpuDispatch> dispatches;
+		bool visible = true;
+		D3D12_GPU_VIRTUAL_ADDRESS drawConstants = 0;
+		BlendMode blendMode = BlendMode::Normal;
+		MeshShape shape = MeshShape::Plane;
+		D3D12_GPU_DESCRIPTOR_HANDLE texture{};
+	};
+
+	bool CreateGpuPipelines();
+	void BeginGpuFrame();
+	void PrepareGpuEmitter(const EmitterInstance& emitter, const CameraParams& camera, const Mat4& billboard);
+	void EndGpuFrame();
+	void DrawGpu(ID3D12GraphicsCommandList* cmd);
+	GpuEmitterState* AcquireGpuState(uint64_t instanceId, uint32_t capacity);
+	bool CreateGpuState(GpuEmitterState& state, uint32_t capacity);
+	Microsoft::WRL::ComPtr<ID3D12Resource> CreateDefaultBuffer(size_t sizeInBytes);
+	Microsoft::WRL::ComPtr<ID3D12Resource> CreateReadbackBuffer(size_t sizeInBytes);
+	UploadAllocation AllocateUpload(size_t sizeInBytes);
+	void Transition(ID3D12GraphicsCommandList* cmd, GpuBuffer& buffer, D3D12_RESOURCE_STATES state);
 
 	IParticleGfx& gfx_;
 	RendererDesc desc_;
@@ -130,6 +243,27 @@ private:
 	std::unordered_map<std::string, D3D12_GPU_DESCRIPTOR_HANDLE> textures_;
 
 	uint32_t preparedInstanceCount_ = 0;
+
+	// GPU シミュレーション
+	bool gpuValid_ = false;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> computeRootSignature_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> computePipeline_;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> gpuDrawRootSignature_;
+	PipelineArray gpuDrawPipelines_;
+	Microsoft::WRL::ComPtr<ID3D12CommandSignature> drawCommandSignature_;
+	std::unordered_map<uint64_t, std::unique_ptr<GpuEmitterState>> gpuStates_;
+	// 使い終わった資源（同じ容量の新しいエミッタに使い回す）
+	std::vector<std::pair<uint64_t, std::unique_ptr<GpuEmitterState>>> retiredGpuStates_;
+	std::array<GpuFrame, kFramesInFlight> gpuFrames_;
+	uint64_t frameCounter_ = 0;
+	std::vector<GpuWork> gpuWorks_;
+	uint32_t gpuParticleCount_ = 0;
+	bool gpuUnavailableLogged_ = false;
+	// デバッグ用の読み戻し
+	uint64_t gpuReadbackRequest_ = 0;
+	Microsoft::WRL::ComPtr<ID3D12Resource> debugReadback_;
+	uint32_t debugReadbackCapacity_ = 0;
+	bool debugReadbackReady_ = false;
 };
 
 } // namespace jparticle::dx12

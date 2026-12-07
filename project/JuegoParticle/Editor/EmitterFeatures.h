@@ -48,6 +48,9 @@ std::vector<Feature> FeaturesIn(ModuleSection section);
 
 bool IsFeatureEnabled(const EmitterAsset& emitter, Feature feature);
 
+// GPU で計算するときは効かない機能（粒ごとのできごとを CPU に返せないもの）
+bool IsFeatureCpuOnly(Feature feature);
+
 // 既定値で付ける / 外す（外すと設定も既定値に戻る）
 void AddFeature(EmitterAsset& emitter, Feature feature);
 void RemoveFeature(EmitterAsset& emitter, Feature feature);

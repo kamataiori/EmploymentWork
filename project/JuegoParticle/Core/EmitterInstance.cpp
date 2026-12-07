@@ -1,16 +1,16 @@
 #include "EmitterInstance.h"
 #include "CurlNoise.h"
+#include "SimConstants.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace jparticle {
 
 namespace {
-// 重力加速度 (m/s^2)
-constexpr float kGravity = -9.81f;
-// useRandomPosition 時の各軸のばらつき幅（±）
-constexpr float kRandomPositionExtent = 1.0f;
+constexpr float kGravity = sim::kGravity;
+constexpr float kRandomPositionExtent = sim::kRandomPositionExtent;
 // カールノイズの模様を時間で流す向き（軸ごとに速さを変えて、同じ模様の繰り返しに見えないようにする）
 constexpr Vec3 kNoiseScrollDirection{ 1.0f, 0.7f, 1.3f };
 // 移動距離ごとの発生：間隔の下限と、1フレームに出す上限（これを超えて動いたらワープとみなす）
@@ -19,8 +19,7 @@ constexpr int   kMaxDistanceSpawnPerFrame = 256;
 // 基準の向き（円・円すいの「上」）
 constexpr Vec3 kUp{ 0.0f, 1.0f, 0.0f };
 constexpr float kTwoPi = kPi * 2.0f;
-// 円すいの広がりの上限（度）。180 で全方向
-constexpr float kMaxConeAngle = 180.0f;
+constexpr float kMaxConeAngle = sim::kMaxConeAngle;
 // 渦：この距離まで近づいたら「中心に着いた」とみなす（m）
 constexpr float kVortexArriveDistance = 0.05f;
 // 床：跳ね返った縦の速さがこれ未満なら止める（重力で床の上を小刻みに跳ね続けないように）
@@ -28,13 +27,38 @@ constexpr float kFloorRestSpeed = 0.3f;
 // 最初から満ちた状態で始める：先に進めるときの1歩（秒）と、歩数の上限（重くなりすぎないように）
 constexpr float kPrewarmStep = 1.0f / 30.0f;
 constexpr int   kMaxPrewarmSteps = 600;
+// GPU のときは1歩ごとに描画側の計算が1回走るので、大きめの歩幅で進める
+constexpr float kGpuPrewarmStep = 1.0f / 10.0f;
+
+// インスタンスごとの一意な番号（描画側の GPU 資源と結び付ける）
+std::atomic<uint64_t> gNextInstanceId{ 1 };
 } // namespace
 
 EmitterInstance::EmitterInstance(std::shared_ptr<const EmitterAsset> asset, uint32_t seed)
 	: asset_(std::move(asset))
 	, random_(seed)
 	, noiseSeed_(random_.NextSeed())
+	, instanceId_(gNextInstanceId.fetch_add(1))
+	, gpuSeed_(random_.NextSeed())
 {
+}
+
+bool EmitterInstance::IsGpu() const
+{
+	return gpuAllowed_ && asset_ && asset_->emitterSettings.simTarget == SimTarget::GPU;
+}
+
+float EmitterInstance::LongestLifetime() const
+{
+	const ParticleUpdateModule& u = asset_->particleUpdate;
+	return u.lifeTimeRandom.useRandom ? (std::max)(u.lifeTimeRandom.minValue, u.lifeTimeRandom.maxValue) : u.lifeTime;
+}
+
+void EmitterInstance::RecordGpuSpawn(uint32_t count, const Vec3& from, const Vec3& to)
+{
+	if (count == 0 || !currentGpuStep_) { return; }
+	currentGpuStep_->spawns.push_back({ count, from, to });
+	gpuAliveUntil_ = (std::max)(gpuAliveUntil_, time_ + LongestLifetime());
 }
 
 void EmitterInstance::Play()
@@ -51,9 +75,10 @@ void EmitterInstance::Prewarm()
 	if (!asset_) { return; }
 	const PrewarmFeature& f = asset_->emitterSpawn.prewarm;
 	if (!f.enabled || f.time <= 0.0f) { return; }
-	const int steps = (std::min)(static_cast<int>(std::ceil(f.time / kPrewarmStep)), kMaxPrewarmSteps);
+	const float step = IsGpu() ? kGpuPrewarmStep : kPrewarmStep;
+	const int steps = (std::min)(static_cast<int>(std::ceil(f.time / step)), kMaxPrewarmSteps);
 	for (int i = 0; i < steps; ++i) {
-		Update(kPrewarmStep);
+		Update(step);
 	}
 	// 先に進めた間のできごとはゲームにもサブエミッタにも渡さない
 	events_.clear();
@@ -70,16 +95,52 @@ void EmitterInstance::Reset()
 	emitTimer_ = 0.0f;
 	time_ = 0.0f;
 	hasLastSpawnPosition_ = false;
+	gpuPendingReset_ = true;
+	gpuAliveUntil_ = 0.0f;
 }
 
 void EmitterInstance::Update(float dt)
 {
 	events_.clear();
 	if (!asset_) { return; }
+
+	// CPU ⇔ GPU が切り替わったら（エディタで変えたときなど）、それまでの粒は消す
+	const bool gpu = IsGpu();
+	if (gpu != gpuActive_) {
+		particles_.clear();
+		gpuPendingReset_ = true;
+		gpuAliveUntil_ = 0.0f;
+		gpuActive_ = gpu;
+	}
+
 	UpdateEventFlags();
 	time_ += dt;
+	if (!gpu) {
+		UpdateSpawn(dt);
+		UpdateParticles(dt);
+		return;
+	}
+
+	// GPU：発生の要求だけ記録し、粒の計算は描画側に任せる
+	GpuStep step;
+	step.serial = ++gpuSerial_;
+	step.dt = dt;
+	step.time = time_;
+	step.reset = gpuPendingReset_;
+	step.params = params_;
+	step.inheritedVelocity = inheritedVelocity_;
+	gpuPendingReset_ = false;
+	gpuSteps_.push_back(std::move(step));
+	currentGpuStep_ = &gpuSteps_.back();
 	UpdateSpawn(dt);
-	UpdateParticles(dt);
+	currentGpuStep_->transform = transform_;
+	currentGpuStep_ = nullptr;
+	while (gpuSteps_.size() > kMaxGpuSteps) {
+		// 捨てる更新に「消す」が入っていたら、次へ持ち越す
+		const bool reset = gpuSteps_.front().reset;
+		gpuSteps_.pop_front();
+		if (reset) { gpuSteps_.front().reset = true; }
+	}
 }
 
 void EmitterInstance::SpawnBurst()
@@ -90,6 +151,10 @@ void EmitterInstance::SpawnBurst()
 
 void EmitterInstance::SpawnCount(uint32_t count)
 {
+	if (currentGpuStep_) {
+		RecordGpuSpawn(count, transform_.translate, transform_.translate);
+		return;
+	}
 	particles_.reserve(particles_.size() + count);
 	for (uint32_t i = 0; i < count; ++i) {
 		AddParticle(MakeParticle(transform_.translate));
@@ -193,10 +258,19 @@ void EmitterInstance::SpawnAlongPath()
 	// 前回出した点から spacing 進むごとに、通り道の上に1個ずつ出す
 	float along = spacing - distanceSinceSpawn_;
 	int spawned = 0;
+	const float firstAlong = along;
 	while (along <= distance && spawned < kMaxDistanceSpawnPerFrame) {
-		AddParticle(MakeParticle(lastSpawnPosition_ + delta * (along / distance)));
+		if (!currentGpuStep_) {
+			AddParticle(MakeParticle(lastSpawnPosition_ + delta * (along / distance)));
+		}
 		along += spacing;
 		++spawned;
+	}
+	if (currentGpuStep_ && spawned > 0) {
+		// 等間隔なので、最初と最後の点だけ渡せば GPU 側で並べられる
+		const float lastAlong = firstAlong + spacing * static_cast<float>(spawned - 1);
+		RecordGpuSpawn(static_cast<uint32_t>(spawned),
+			lastSpawnPosition_ + delta * (firstAlong / distance), lastSpawnPosition_ + delta * (lastAlong / distance));
 	}
 	distanceSinceSpawn_ = std::clamp(distance - (along - spacing), 0.0f, spacing);
 	lastSpawnPosition_ = current;

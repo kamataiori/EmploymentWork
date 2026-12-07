@@ -73,6 +73,7 @@ void ParticleEditorScene::Update()
 
 	if (renderer_) {
 		renderer_->Prepare(editor_->GetPreviewWorld(), jparticle::juego::MakeCameraParams(*camera_));
+		editor_->SetGpuParticleCount(renderer_->GetGpuParticleCount());
 	}
 
 	Debug();

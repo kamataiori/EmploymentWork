@@ -393,6 +393,7 @@ void EditorApp::Frame(float dt)
 	camera.viewProjection = Multiply(InverseRigid(camera.cameraWorld),
 		MakePerspective(editor_->GetCamera().fovY, aspect, kNearClip, kFarClip));
 	renderer_->Prepare(editor_->GetPreviewWorld(), camera);
+	editor_->SetGpuParticleCount(renderer_->GetGpuParticleCount());
 
 	const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
 	editor_->DrawUI(mainViewport->WorkPos, mainViewport->WorkSize);

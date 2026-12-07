@@ -102,6 +102,14 @@ ParticleRendererDX12::ParticleRendererDX12(IParticleGfx& gfx, const RendererDesc
 	CreateMeshes();
 	CreateMaterial();
 	valid_ = true;
+
+	// GPU シミュレーションは無くても CPU の粒は描けるので、失敗しても valid_ はそのまま
+	if (desc_.enableGpuSimulation) {
+		gpuValid_ = CreateGpuPipelines();
+		if (!gpuValid_) {
+			gfx_.Log("[jparticle] GPU simulation is unavailable (GPU emitters will not be drawn)");
+		}
+	}
 }
 
 ParticleRendererDX12::~ParticleRendererDX12() = default;
@@ -149,7 +157,11 @@ bool ParticleRendererDX12::CreateRootSignature()
 	desc.NumParameters = kRootParamCount;
 	desc.pStaticSamplers = &sampler;
 	desc.NumStaticSamplers = 1;
+	return CreateRootSignatureFromDesc(desc, rootSignature_);
+}
 
+bool ParticleRendererDX12::CreateRootSignatureFromDesc(const D3D12_ROOT_SIGNATURE_DESC& desc, ComPtr<ID3D12RootSignature>& out)
+{
 	ComPtr<ID3DBlob> blob;
 	ComPtr<ID3DBlob> error;
 	if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error))) {
@@ -158,7 +170,7 @@ bool ParticleRendererDX12::CreateRootSignature()
 		return false;
 	}
 	if (FAILED(gfx_.GetDevice()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
-		IID_PPV_ARGS(&rootSignature_)))) {
+		IID_PPV_ARGS(&out)))) {
 		gfx_.Log("[jparticle] CreateRootSignature failed");
 		return false;
 	}
@@ -173,7 +185,12 @@ bool ParticleRendererDX12::CreatePipelines()
 		gfx_.Log("[jparticle] particle shader compile failed");
 		return false;
 	}
+	return BuildPipelines(rootSignature_.Get(), vs, ps, pipelines_);
+}
 
+bool ParticleRendererDX12::BuildPipelines(ID3D12RootSignature* rootSignature, const std::vector<uint8_t>& vs,
+	const std::vector<uint8_t>& ps, PipelineArray& out)
+{
 	const D3D12_INPUT_ELEMENT_DESC inputElements[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
 		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -181,7 +198,7 @@ bool ParticleRendererDX12::CreatePipelines()
 	};
 
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-	desc.pRootSignature = rootSignature_.Get();
+	desc.pRootSignature = rootSignature;
 	desc.InputLayout = { inputElements, static_cast<UINT>(std::size(inputElements)) };
 	desc.VS = { vs.data(), vs.size() };
 	desc.PS = { ps.data(), ps.size() };
@@ -199,9 +216,9 @@ bool ParticleRendererDX12::CreatePipelines()
 	desc.SampleDesc.Count = 1;
 	desc.SampleMask = D3D12_DEFAULT_SAMPLE_MASK;
 
-	for (size_t i = 0; i < pipelines_.size(); ++i) {
+	for (size_t i = 0; i < out.size(); ++i) {
 		desc.BlendState = MakeBlendDesc(static_cast<BlendMode>(i));
-		if (FAILED(gfx_.GetDevice()->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipelines_[i])))) {
+		if (FAILED(gfx_.GetDevice()->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out[i])))) {
 			gfx_.Log("[jparticle] CreateGraphicsPipelineState failed (blend " + std::to_string(i) + ")");
 			return false;
 		}
@@ -391,6 +408,12 @@ const ParticleRendererDX12::MeshBuffer* ParticleRendererDX12::FindMesh(MeshShape
 	return it != meshes_.end() ? &it->second : nullptr;
 }
 
+ID3D12PipelineState* ParticleRendererDX12::SelectPipeline(const PipelineArray& pipelines, BlendMode mode) const
+{
+	const size_t index = static_cast<size_t>(mode);
+	return index < pipelines.size() ? pipelines[index].Get() : pipelines[static_cast<size_t>(BlendMode::Normal)].Get();
+}
+
 // ===============================================
 // 毎フレーム
 // ===============================================
@@ -405,7 +428,12 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 	billboard.m[3][0] = billboard.m[3][1] = billboard.m[3][2] = 0.0f;
 	const Mat4 identity = MakeIdentity();
 
+	BeginGpuFrame();
 	world.ForEachEmitter([&](const EmitterInstance& emitter, const SystemInstance&) {
+		if (emitter.IsGpu()) {
+			PrepareGpuEmitter(emitter, camera, billboard);
+			return;
+		}
 		const EmitterAsset* asset = emitter.GetAsset();
 		if (!asset || emitter.GetParticles().empty() || !emitter.IsVisible()) { return; }
 
@@ -450,14 +478,20 @@ void ParticleRendererDX12::Prepare(const ParticleWorld& world, const CameraParam
 		}
 	});
 
+	EndGpuFrame();
+
 	for (const auto& kv : batches_) { preparedInstanceCount_ += kv.second.count; }
 }
 
 void ParticleRendererDX12::Draw()
 {
-	if (!valid_ || preparedInstanceCount_ == 0) { return; }
+	if (!valid_) { return; }
 
 	ID3D12GraphicsCommandList* cmd = gfx_.GetCommandList();
+	// GPU の粒：計算（コンピュート）→ 描画（ExecuteIndirect）
+	DrawGpu(cmd);
+	if (preparedInstanceCount_ == 0) { return; }
+
 	cmd->SetGraphicsRootSignature(rootSignature_.Get());
 	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cmd->SetGraphicsRootConstantBufferView(kRootMaterial, materialBuffer_->GetGPUVirtualAddress());
@@ -467,12 +501,7 @@ void ParticleRendererDX12::Draw()
 		const MeshBuffer* mesh = FindMesh(key.shape);
 		if (!mesh) { continue; }
 
-		const size_t blendIndex = static_cast<size_t>(key.blendMode);
-		ID3D12PipelineState* pso = blendIndex < pipelines_.size()
-			? pipelines_[blendIndex].Get()
-			: pipelines_[static_cast<size_t>(BlendMode::Normal)].Get();
-
-		cmd->SetPipelineState(pso);
+		cmd->SetPipelineState(SelectPipeline(pipelines_, key.blendMode));
 		cmd->IASetVertexBuffers(0, 1, &mesh->view);
 		cmd->SetGraphicsRootDescriptorTable(kRootInstances, batch.instanceSrv.gpu);
 		cmd->SetGraphicsRootDescriptorTable(kRootTexture, batch.texture);
